@@ -901,12 +901,6 @@ func parseAndLogUsage(body []byte, contentEncoding string, isStreaming bool, use
 		return
 	}
 
-	if logStream != nil {
-		if raw, err := json.Marshal(entry); err == nil {
-			logStream.Publish(raw)
-		}
-	}
-
 	if statsStream != nil {
 		evt, _ := json.Marshal(map[string]interface{}{
 			"type":          "usage",
@@ -918,13 +912,13 @@ func parseAndLogUsage(body []byte, contentEncoding string, isStreaming bool, use
 	}
 
 	// Save conversation log for all successful requests with messages (including tool-use-only responses)
-	if len(messagesJSON) > 0 && messagesJSON != "null" && statusCode == 200 && (inputTokens > 0 || outputTokens > 0) && (settings == nil || settings.GetBool("prompt_logging_enabled")) {
+	if len(messagesJSON) > 0 && messagesJSON != "null" && messagesJSON != "[]" && statusCode == 200 && (settings == nil || settings.GetBool("prompt_logging_enabled")) {
 		logID := entry.ID
 		maxMB := 0
 		if settings != nil {
 			maxMB = settings.GetInt("prompt_log_max_mb")
 		}
-		if err := database.SaveConversation(db, &database.ConversationLog{
+		conversation := &database.ConversationLog{
 			UserID:       userID,
 			UsageLogID:   &logID,
 			Model:        model,
@@ -932,8 +926,19 @@ func parseAndLogUsage(body []byte, contentEncoding string, isStreaming bool, use
 			ResponseText: responseText.String(),
 			InputTokens:  inputTokens,
 			OutputTokens: outputTokens,
-		}, maxMB); err != nil {
+		}
+		if err := database.SaveConversation(db, conversation, maxMB); err != nil {
 			log.Printf("failed to log conversation: %v", err)
+		} else {
+			var retained int64
+			if db.Model(&database.ConversationLog{}).Where("id = ?", conversation.ID).Count(&retained).Error == nil && retained > 0 {
+				entry.ConversationID = &conversation.ID
+			}
+		}
+	}
+	if logStream != nil {
+		if raw, err := json.Marshal(entry); err == nil {
+			logStream.Publish(raw)
 		}
 	}
 }

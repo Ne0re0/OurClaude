@@ -76,6 +76,8 @@ type UsageLog struct {
 	LatencyMs    int       `json:"latency_ms"`
 	TTFTMs       int       `json:"ttft_ms"` // 0 if non-streaming
 	CreatedAt    time.Time `gorm:"index" json:"created_at"`
+	// ConversationID is a separate sequence from this usage log's ID.
+	ConversationID *uint `gorm:"-" json:"conversation_id,omitempty"`
 }
 
 type WebhookConfig struct {

@@ -103,6 +103,8 @@ Web admin sessions last seven days by default. Each authenticated request renews
 
 Admins can enable or disable prompt logging in Settings and set a total content limit in MB. A limit of `0` keeps all conversation logs. When a positive limit is reached, the oldest conversations are deleted. Usage logs are unaffected. SQLite may retain freed pages until the database is vacuumed, so the file on disk can remain larger than the configured content limit.
 
+Conversation capture can be switched on or off immediately in Settings. Turning it off stops saving new prompt and response content; existing conversations and request usage logs remain. The Logs page shows whether capture is active and only offers a conversation viewer for requests with stored content. The viewer displays supported image attachments and hides empty messages.
+
 ### Security
 - **Multi-Admin** — Multiple admin accounts with super_admin/viewer roles
 - **TOTP 2FA** — Time-based one-time passwords for admin login

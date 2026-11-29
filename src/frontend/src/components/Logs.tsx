@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { statsApi, usersApi, conversationsApi, UsageLog, ConversationDetail, ConversationMessage } from '../lib/api'
+import { statsApi, usersApi, conversationsApi, settingsApi, UsageLog } from '../lib/api'
 import { MessageSquare, Download, X } from 'lucide-react'
+import ConversationMessages from './ConversationMessages'
 
 function statusColor(code: number) {
   if (code >= 200 && code < 300) return 'text-green-600 bg-green-50'
@@ -13,18 +14,10 @@ function fmt(n: number) {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n)
 }
 
-function extractText(content: ConversationMessage['content']): string {
-  if (typeof content === 'string') return content
-  if (Array.isArray(content)) {
-    return content.map(c => c.text ?? '').join('')
-  }
-  return ''
-}
-
 function ConversationPanel({ logId, onClose }: { logId: number; onClose: () => void }) {
-  const { data, isLoading, isError } = useQuery({
-    queryKey: ['conversation-by-usage', logId],
-    queryFn: () => conversationsApi.getByUsage(logId),
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ['conversation', logId],
+    queryFn: () => conversationsApi.get(logId),
   })
 
   function exportConversation() {
@@ -75,40 +68,10 @@ function ConversationPanel({ logId, onClose }: { logId: number; onClose: () => v
           {isLoading && (
             <div className="text-center text-gray-400 dark:text-gray-500 py-12">Loading...</div>
           )}
-          {isError && (
-            <div className="text-center text-gray-400 dark:text-gray-500 py-12">
-              No conversation was captured for this request.
-            </div>
-          )}
-          {data && data.messages && data.messages.map((msg, i) => (
-            <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-              <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm whitespace-pre-wrap break-words ${
-                msg.role === 'user'
-                  ? 'bg-brand-500 text-white rounded-br-sm'
-                  : 'bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-200 rounded-bl-sm'
-              }`}>
-                <div className="text-xs font-medium mb-1 opacity-60 uppercase tracking-wide">
-                  {msg.role}
-                </div>
-                {extractText(msg.content)}
-              </div>
-            </div>
-          ))}
-          {data && data.response && (
-            <div className="flex justify-start">
-              <div className="max-w-[85%] rounded-2xl rounded-bl-sm px-4 py-3 text-sm whitespace-pre-wrap break-words bg-gray-100 dark:bg-gray-800 text-gray-800 dark:text-gray-200">
-                <div className="text-xs font-medium mb-1 opacity-60 uppercase tracking-wide">
-                  assistant
-                </div>
-                {data.response}
-              </div>
-            </div>
-          )}
-          {data && !data.messages && !data.response && (
-            <div className="text-center text-gray-400 dark:text-gray-500 py-12">
-              No conversation content captured for this request.
-            </div>
-          )}
+          {isError && <div className="text-center text-gray-400 dark:text-gray-500 py-12">
+            {error instanceof Error ? error.message : 'Conversation could not be loaded.'}
+          </div>}
+          {data && <ConversationMessages messages={data.messages} response={data.response} />}
         </div>
       </div>
     </div>
@@ -129,6 +92,7 @@ export default function Logs() {
   const limit = 50
 
   const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: usersApi.list })
+  const { data: settings } = useQuery({ queryKey: ['settings'], queryFn: settingsApi.list })
   const { data, isLoading } = useQuery({
     queryKey: ['logs', page, userFilter, modelFilter, statusClass, endpointFilter],
     queryFn: () => statsApi.usage({
@@ -168,6 +132,13 @@ export default function Logs() {
 
   return (
     <div className="space-y-6">
+      {settings && <div className={`rounded-lg border px-4 py-3 text-sm ${settings.prompt_logging_enabled === 'false'
+        ? 'border-amber-300 bg-amber-50 text-amber-900 dark:bg-amber-900/20 dark:text-amber-200'
+        : 'border-green-300 bg-green-50 text-green-900 dark:bg-green-900/20 dark:text-green-200'}`}>
+        Conversation capture is <strong>{settings.prompt_logging_enabled === 'false' ? 'OFF' : 'ON'}</strong>.
+        {' '}{settings.prompt_logging_enabled === 'false' ? 'New requests keep usage data but no conversation content.' : 'Successful requests with input content are saved.'}
+        {' '}Existing conversations remain until the storage limit removes them. <a href="/settings" className="underline">Change setting</a>
+      </div>}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Request Logs</h1>
@@ -295,13 +266,13 @@ export default function Logs() {
                     </span>
                   </td>
                   <td className="px-4 py-2.5 text-center">
-                    <button
+                    {log.conversation_id ? <button
                       title="View conversation"
-                      onClick={() => setViewConvId(log.id)}
+                      onClick={() => setViewConvId(log.conversation_id!)}
                       className="p-1 text-gray-300 hover:text-brand-500 dark:text-gray-600 dark:hover:text-brand-400 rounded transition-colors"
                     >
                       <MessageSquare className="w-4 h-4" />
-                    </button>
+                    </button> : <span className="text-gray-400 dark:text-gray-500" title="No conversation stored for this request">—</span>}
                   </td>
                 </tr>
               ))}

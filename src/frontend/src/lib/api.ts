@@ -360,6 +360,7 @@ export interface UsageLog {
   latency_ms: number
   ttft_ms: number
   created_at: string
+  conversation_id?: number
 }
 
 export interface OverviewStats {
