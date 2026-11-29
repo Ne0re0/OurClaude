@@ -99,6 +99,8 @@ When all OAuth accounts are exhausted, it automatically falls back to Anthropic 
 - **Latency Monitoring** — P50/P95/P99 latency by model
 - **Conversation Logs** — Full request/response logging with per-user export
 
+Web admin sessions last seven days by default. Each authenticated request renews the session and cookie for another seven days; an open dashboard checks in every 15 minutes. Logging out or revoking a session invalidates its renewed cookies. Set `JWT_EXPIRY_HOURS` to change the lifetime.
+
 Admins can enable or disable prompt logging in Settings and set a total content limit in MB. A limit of `0` keeps all conversation logs. When a positive limit is reached, the oldest conversations are deleted. Usage logs are unaffected. SQLite may retain freed pages until the database is vacuumed, so the file on disk can remain larger than the configured content limit.
 
 ### Security

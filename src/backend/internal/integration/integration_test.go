@@ -160,6 +160,29 @@ func TestMe_Unauthenticated(t *testing.T) {
 	}
 }
 
+func TestRenewedSessionIsRevokedOnLogout(t *testing.T) {
+	ts, _ := setupServer(t)
+	loginCookies := login(t, ts)
+	me := getJSON(t, ts, "/api/auth/me", loginCookies)
+	if me.StatusCode != http.StatusOK {
+		t.Fatalf("me = %d", me.StatusCode)
+	}
+	renewed := me.Cookies()
+	if len(renewed) == 0 || renewed[0].MaxAge != 3600 {
+		t.Fatalf("renewal cookie = %#v", renewed)
+	}
+	logout := postJSON(t, ts, "/api/auth/logout", nil, renewed)
+	if logout.StatusCode != http.StatusOK {
+		t.Fatalf("logout = %d", logout.StatusCode)
+	}
+	if got := getJSON(t, ts, "/api/auth/me", renewed).StatusCode; got != http.StatusUnauthorized {
+		t.Fatalf("renewed token after logout = %d", got)
+	}
+	if got := getJSON(t, ts, "/api/auth/me", loginCookies).StatusCode; got != http.StatusUnauthorized {
+		t.Fatalf("original token after logout = %d", got)
+	}
+}
+
 func TestUserCRUD(t *testing.T) {
 	ts, _ := setupServer(t)
 	cookies := login(t, ts)
@@ -197,13 +220,19 @@ func TestUserCRUD(t *testing.T) {
 		t.Errorf("list users: expected 200, got %d", listResp.StatusCode)
 	}
 
-	// Duplicate email
+	// A second user gets a distinct API token.
 	dup := postJSON(t, ts, "/api/admin/users", map[string]interface{}{
-		"name":  "Alice2",
-		"email": "alice@example.com",
+		"name": "Alice2",
 	}, cookies)
-	if dup.StatusCode != http.StatusConflict {
-		t.Errorf("duplicate email: expected 409, got %d", dup.StatusCode)
+	if dup.StatusCode != http.StatusCreated {
+		t.Fatalf("second user: expected 201, got %d", dup.StatusCode)
+	}
+	var second struct {
+		APIToken string `json:"api_token"`
+	}
+	json.NewDecoder(dup.Body).Decode(&second)
+	if second.APIToken == user.APIToken {
+		t.Error("second user received the first user's token")
 	}
 }
 
@@ -231,7 +260,7 @@ func TestInviteFlow(t *testing.T) {
 
 	// Create invite
 	createResp := postJSON(t, ts, "/api/admin/invites", map[string]interface{}{
-		"label":           "Test invite",
+		"label":            "Test invite",
 		"expires_in_hours": 24,
 	}, cookies)
 	if createResp.StatusCode != http.StatusCreated {
@@ -251,7 +280,6 @@ func TestInviteFlow(t *testing.T) {
 	useResp := postJSON(t, ts, "/api/invite/use", map[string]string{
 		"token": invite.Token,
 		"name":  "Bob",
-		"email": "bob@example.com",
 	}, nil) // no auth cookies - public endpoint
 	if useResp.StatusCode != http.StatusCreated {
 		t.Fatalf("use invite: expected 201, got %d", useResp.StatusCode)
@@ -259,15 +287,15 @@ func TestInviteFlow(t *testing.T) {
 
 	var result struct {
 		APIToken string `json:"api_token"`
-		Email    string `json:"email"`
+		Name     string `json:"name"`
 	}
 	json.NewDecoder(useResp.Body).Decode(&result)
 
 	if !strings.HasPrefix(result.APIToken, "sk-proxy-") {
 		t.Errorf("expected sk-proxy- prefix, got %s", result.APIToken)
 	}
-	if result.Email != "bob@example.com" {
-		t.Errorf("expected bob@example.com, got %s", result.Email)
+	if result.Name != "Bob" {
+		t.Errorf("expected Bob, got %s", result.Name)
 	}
 
 	// Reuse should fail

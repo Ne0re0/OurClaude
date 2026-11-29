@@ -72,6 +72,8 @@ function PrivateRoutes() {
     queryKey: ['me'],
     queryFn: authApi.me,
     retry: false,
+    refetchInterval: 15 * 60 * 1000,
+    refetchIntervalInBackground: true,
   })
 
   if (isLoading) {

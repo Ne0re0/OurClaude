@@ -127,7 +127,9 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(auth.CookieName); err == nil {
-		h.db.Where("token_hash = ?", auth.HashToken(cookie.Value)).Delete(&database.AdminSession{})
+		if claims, err := auth.ValidateToken(cookie.Value, h.cfg.JWTSecret); err == nil {
+			h.db.Where("token_hash = ?", auth.SessionKey(claims, cookie.Value)).Delete(&database.AdminSession{})
+		}
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.CookieName,
@@ -321,4 +323,3 @@ func writeJSON(w http.ResponseWriter, code int, v interface{}) {
 func errResp(msg string) map[string]string {
 	return map[string]string{"error": msg}
 }
-

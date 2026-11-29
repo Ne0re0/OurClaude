@@ -37,8 +37,10 @@ func Authenticate(cfg *config.Config, db *gorm.DB) func(http.Handler) http.Handl
 				return
 			}
 
+			now := time.Now()
+			key := auth.SessionKey(claims, cookie.Value)
 			var session database.AdminSession
-			if err := db.Where("token_hash = ? AND admin_id = ? AND expires_at > ?", auth.HashToken(cookie.Value), claims.AdminID, time.Now()).
+			if err := db.Where("token_hash = ? AND admin_id = ? AND expires_at > ?", key, claims.AdminID, now).
 				First(&session).Error; err != nil {
 				http.Error(w, `{"error":"invalid session"}`, http.StatusUnauthorized)
 				return
@@ -48,6 +50,23 @@ func Authenticate(cfg *config.Config, db *gorm.DB) func(http.Handler) http.Handl
 				http.Error(w, `{"error":"invalid session"}`, http.StatusUnauthorized)
 				return
 			}
+			// Renew the same revocable session on each authenticated web request.
+			newToken, err := auth.GenerateTokenForSession(claims.AdminID, claims.Username, cfg.JWTSecret, cfg.JWTExpiry, key)
+			if err != nil {
+				http.Error(w, `{"error":"session renewal failed"}`, http.StatusInternalServerError)
+				return
+			}
+			result := db.Model(&database.AdminSession{}).Where("id = ? AND expires_at > ?", session.ID, now).
+				Updates(map[string]interface{}{"last_used_at": now, "expires_at": now.Add(cfg.JWTExpiry)})
+			if result.Error != nil || result.RowsAffected == 0 {
+				http.Error(w, `{"error":"invalid session"}`, http.StatusUnauthorized)
+				return
+			}
+			http.SetCookie(w, &http.Cookie{
+				Name: auth.CookieName, Value: newToken, Path: "/", HttpOnly: true,
+				Secure: RequestIsHTTPS(r), SameSite: http.SameSiteLaxMode,
+				MaxAge: int(cfg.JWTExpiry.Seconds()),
+			})
 
 			ctx := context.WithValue(r.Context(), adminKey, claims)
 			ctx = context.WithValue(ctx, roleKey, admin.Role)

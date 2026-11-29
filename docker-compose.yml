@@ -19,7 +19,7 @@ services:
       - ANTHROPIC_URL=${ANTHROPIC_URL:-https://api.anthropic.com}
       - OAUTH_REFRESH_URL=${OAUTH_REFRESH_URL:-https://console.anthropic.com/v1/oauth/token}
       - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
-      - JWT_EXPIRY_HOURS=${JWT_EXPIRY_HOURS:-24}
+      - JWT_EXPIRY_HOURS=${JWT_EXPIRY_HOURS:-168}
       - POOL_RESET_INTERVAL_MINUTES=${POOL_RESET_INTERVAL_MINUTES:-}
       - USER_MAX_RPM=${USER_MAX_RPM:-0}
       - DIST_DIR=/usr/local/share/cl

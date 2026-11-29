@@ -13,20 +13,27 @@ import (
 const CookieName = "claude_proxy_session"
 
 type Claims struct {
-	AdminID  uint   `json:"admin_id"`
-	Username string `json:"username"`
+	AdminID    uint   `json:"admin_id"`
+	Username   string `json:"username"`
+	SessionKey string `json:"session_key,omitempty"`
 	jwt.RegisteredClaims
 }
 
 func GenerateToken(adminID uint, username, secret string, expiry time.Duration) (string, error) {
+	return GenerateTokenForSession(adminID, username, secret, expiry, "")
+}
+
+// GenerateTokenForSession keeps a stable database key while renewing the JWT.
+func GenerateTokenForSession(adminID uint, username, secret string, expiry time.Duration, sessionKey string) (string, error) {
 	// A random ID keeps tokens issued in the same second distinct, so each maps to its own session row.
 	jti := make([]byte, 16)
 	if _, err := rand.Read(jti); err != nil {
 		return "", err
 	}
 	claims := Claims{
-		AdminID:  adminID,
-		Username: username,
+		AdminID:    adminID,
+		Username:   username,
+		SessionKey: sessionKey,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ID:        hex.EncodeToString(jti),
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(expiry)),
@@ -36,6 +43,14 @@ func GenerateToken(adminID uint, username, secret string, expiry time.Duration) 
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString([]byte(secret))
+}
+
+// SessionKey maps both an original token and its renewals to one session row.
+func SessionKey(claims *Claims, token string) string {
+	if claims.SessionKey != "" {
+		return claims.SessionKey
+	}
+	return HashToken(token)
 }
 
 func ValidateToken(tokenStr, secret string) (*Claims, error) {

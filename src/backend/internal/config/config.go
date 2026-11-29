@@ -32,7 +32,7 @@ type Config struct {
 }
 
 func Load() *Config {
-	jwtExpiry := 24 * time.Hour
+	jwtExpiry := 7 * 24 * time.Hour
 	if v := os.Getenv("JWT_EXPIRY_HOURS"); v != "" {
 		if h, err := strconv.Atoi(v); err == nil {
 			jwtExpiry = time.Duration(h) * time.Hour
