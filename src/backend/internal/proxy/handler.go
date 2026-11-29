@@ -746,7 +746,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, use
 		}, cacheTTL)
 	}
 
-	go parseAndLogUsage(captured, resp.Header.Get("Content-Encoding"), isStreaming, userID, accountID, endpoint, resp.StatusCode, latencyMs, ttftMs, messagesJSON, h.db, logStream, statsStream)
+	go parseAndLogUsage(captured, resp.Header.Get("Content-Encoding"), isStreaming, userID, accountID, endpoint, resp.StatusCode, latencyMs, ttftMs, messagesJSON, h.db, logStream, statsStream, h.settings)
 }
 
 func (h *Handler) maybeAlertQuota(user *database.User, period string, used, quota int) {
@@ -769,7 +769,7 @@ func (h *Handler) maybeAlertQuota(user *database.User, period string, used, quot
 	})
 }
 
-func parseAndLogUsage(body []byte, contentEncoding string, isStreaming bool, userID, accountID uint, endpoint string, statusCode, latencyMs, ttftMs int, messagesJSON string, db *gorm.DB, logStream *sse.Broadcaster, statsStream *sse.Broadcaster) {
+func parseAndLogUsage(body []byte, contentEncoding string, isStreaming bool, userID, accountID uint, endpoint string, statusCode, latencyMs, ttftMs int, messagesJSON string, db *gorm.DB, logStream *sse.Broadcaster, statsStream *sse.Broadcaster, settings SettingsProvider) {
 	var inputTokens, outputTokens, cacheRead, cacheWrite int
 	var model string
 	var responseText strings.Builder
@@ -918,9 +918,13 @@ func parseAndLogUsage(body []byte, contentEncoding string, isStreaming bool, use
 	}
 
 	// Save conversation log for all successful requests with messages (including tool-use-only responses)
-	if len(messagesJSON) > 0 && messagesJSON != "null" && statusCode == 200 && (inputTokens > 0 || outputTokens > 0) {
+	if len(messagesJSON) > 0 && messagesJSON != "null" && statusCode == 200 && (inputTokens > 0 || outputTokens > 0) && (settings == nil || settings.GetBool("prompt_logging_enabled")) {
 		logID := entry.ID
-		db.Create(&database.ConversationLog{
+		maxMB := 0
+		if settings != nil {
+			maxMB = settings.GetInt("prompt_log_max_mb")
+		}
+		if err := database.SaveConversation(db, &database.ConversationLog{
 			UserID:       userID,
 			UsageLogID:   &logID,
 			Model:        model,
@@ -928,7 +932,9 @@ func parseAndLogUsage(body []byte, contentEncoding string, isStreaming bool, use
 			ResponseText: responseText.String(),
 			InputTokens:  inputTokens,
 			OutputTokens: outputTokens,
-		})
+		}, maxMB); err != nil {
+			log.Printf("failed to log conversation: %v", err)
+		}
 	}
 }
 

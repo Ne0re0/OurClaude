@@ -264,6 +264,23 @@ function SystemConfigSection() {
         </button>
       </div>
       <div className="space-y-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Prompt logging</label>
+            <button onClick={() => set('prompt_logging_enabled', local.prompt_logging_enabled === 'false' ? 'true' : 'false')}
+              className="w-full px-4 py-2 rounded-lg text-sm font-medium border border-gray-300 dark:border-gray-600 dark:text-white">
+              {local.prompt_logging_enabled === 'false' ? 'Disabled' : 'Enabled'}
+            </button>
+            <p className="mt-1 text-xs text-gray-400">Stores prompts and responses for conversation history. Usage totals remain available.</p>
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Prompt log limit (MB)</label>
+            <input type="number" min={0} max={1000000} step={1} value={local.prompt_log_max_mb ?? '0'}
+              onChange={e => set('prompt_log_max_mb', e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white" />
+            <p className="mt-1 text-xs text-gray-400">0 = unlimited. Oldest conversations are removed when the stored content exceeds this limit.</p>
+          </div>
+        </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">System Prompt Injection</label>
           <textarea

@@ -55,11 +55,13 @@ func New(cfg *config.Config, db *gorm.DB, frontendFS fs.FS) *Server {
 
 	settingsSvc := settings.New(db)
 	settingsSvc.SeedDefaults(map[string]string{
-		"system_prompt_inject": cfg.SystemPromptInject,
-		"prompt_cache_inject":  fmt.Sprintf("%v", cfg.PromptCacheInject),
-		"response_cache_ttl":   fmt.Sprintf("%d", int(cfg.ResponseCacheTTL.Seconds())),
-		"user_max_rpm":         fmt.Sprintf("%d", cfg.UserMaxRPM),
-		"quota_poll_interval":  "3",
+		"system_prompt_inject":   cfg.SystemPromptInject,
+		"prompt_cache_inject":    fmt.Sprintf("%v", cfg.PromptCacheInject),
+		"response_cache_ttl":     fmt.Sprintf("%d", int(cfg.ResponseCacheTTL.Seconds())),
+		"user_max_rpm":           fmt.Sprintf("%d", cfg.UserMaxRPM),
+		"quota_poll_interval":    "3",
+		"prompt_logging_enabled": "true",
+		"prompt_log_max_mb":      "0",
 	})
 
 	return &Server{

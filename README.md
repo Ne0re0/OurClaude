@@ -99,6 +99,8 @@ When all OAuth accounts are exhausted, it automatically falls back to Anthropic 
 - **Latency Monitoring** — P50/P95/P99 latency by model
 - **Conversation Logs** — Full request/response logging with per-user export
 
+Admins can enable or disable prompt logging in Settings and set a total content limit in MB. A limit of `0` keeps all conversation logs. When a positive limit is reached, the oldest conversations are deleted. Usage logs are unaffected. SQLite may retain freed pages until the database is vacuumed, so the file on disk can remain larger than the configured content limit.
+
 ### Security
 - **Multi-Admin** — Multiple admin accounts with super_admin/viewer roles
 - **TOTP 2FA** — Time-based one-time passwords for admin login
