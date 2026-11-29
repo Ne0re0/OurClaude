@@ -649,7 +649,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, use
 	}
 
 	go func() {
-		outcome := parseAndLogUsage(captured, isStreaming, userID, accountID, endpoint, resp.StatusCode, latencyMs, ttftMs, messagesJSON, h.db, logStream, statsStream)
+		outcome := parseAndLogUsage(captured, isStreaming, userID, accountID, endpoint, resp.StatusCode, latencyMs, ttftMs, messagesJSON, h.db, logStream, statsStream, h.settings)
 		if h.pool == nil {
 			return
 		}
@@ -694,7 +694,7 @@ type usageOutcome struct {
 	failure   string // error code of a terminal response.failed / error event
 }
 
-func parseAndLogUsage(body []byte, isStreaming bool, userID, accountID uint, endpoint string, statusCode, latencyMs, ttftMs int, messagesJSON string, db *gorm.DB, logStream *sse.Broadcaster, statsStream *sse.Broadcaster) usageOutcome {
+func parseAndLogUsage(body []byte, isStreaming bool, userID, accountID uint, endpoint string, statusCode, latencyMs, ttftMs int, messagesJSON string, db *gorm.DB, logStream *sse.Broadcaster, statsStream *sse.Broadcaster, settings SettingsProvider) usageOutcome {
 	var inputTokens, outputTokens, cacheRead, cacheWrite int
 	var model string
 	var responseText strings.Builder
@@ -809,8 +809,12 @@ func parseAndLogUsage(body []byte, isStreaming bool, userID, accountID uint, end
 	// Save conversation log only for successful requests with actual content.
 	// It is saved before the live-log publish so the published entry carries
 	// the conversation's own ID.
-	if len(messagesJSON) > 0 && messagesJSON != "null" && statusCode == 200 && (inputTokens > 0 || outputTokens > 0) && responseText.Len() > 0 {
+	if len(messagesJSON) > 0 && messagesJSON != "null" && statusCode == 200 && (inputTokens > 0 || outputTokens > 0) && responseText.Len() > 0 && (settings == nil || settings.GetBool("prompt_logging_enabled")) {
 		logID := entry.ID
+		maxMB := 0
+		if settings != nil {
+			maxMB = settings.GetInt("prompt_log_max_mb")
+		}
 		conversation := database.ConversationLog{
 			UserID:       userID,
 			UsageLogID:   &logID,
@@ -820,10 +824,13 @@ func parseAndLogUsage(body []byte, isStreaming bool, userID, accountID uint, end
 			InputTokens:  inputTokens,
 			OutputTokens: outputTokens,
 		}
-		if err := db.Create(&conversation).Error; err != nil {
+		if err := database.SaveConversation(db, &conversation, maxMB); err != nil {
 			log.Printf("failed to log conversation (user=%d, usage=%d): %v", userID, entry.ID, err)
 		} else {
-			entry.ConversationID = &conversation.ID
+			var retained int64
+			if db.Model(&database.ConversationLog{}).Where("id = ?", conversation.ID).Count(&retained).Error == nil && retained > 0 {
+				entry.ConversationID = &conversation.ID
+			}
 		}
 	}
 

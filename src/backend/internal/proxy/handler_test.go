@@ -119,7 +119,7 @@ func TestParseResponsesUsage(t *testing.T) {
 		"usage":{"input_tokens":20,"output_tokens":7,"input_tokens_details":{"cached_tokens":5}},
 		"output":[{"type":"message","content":[{"type":"output_text","text":"hello"}]}]
 	}`)
-	parseAndLogUsage(body, false, 1, 2, "/responses", 200, 12, 0, `"prompt"`, db, nil, nil)
+	parseAndLogUsage(body, false, 1, 2, "/responses", 200, 12, 0, `"prompt"`, db, nil, nil, nil)
 
 	var log database.UsageLog
 	if err := db.First(&log).Error; err != nil {

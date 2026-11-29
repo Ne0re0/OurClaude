@@ -211,6 +211,7 @@ Runtime-editable values are also available on the Settings page.
 - Protect the database and backups: they contain encrypted credentials and operational metadata.
 - Restrict dashboard access and rotate proxy tokens when a user leaves.
 - Conversation logging can contain source code and prompts; set retention and access policies accordingly.
+- Admins can disable prompt logging and set a total conversation content limit in MB under Settings. `0` means unlimited; oldest conversations are deleted when the limit is reached. Usage logs are unaffected. SQLite may retain freed pages until vacuumed, so the database file can remain larger than the content limit.
 - The `ourcodex` wrapper uses `OURCODEX_API_KEY` for the proxy and does not expose the selected upstream credential to clients.
 
 ## Development

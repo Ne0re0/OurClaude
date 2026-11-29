@@ -3,6 +3,10 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
+
+	"codex-proxy/internal/database"
 
 	"codex-proxy/internal/settings"
 
@@ -33,17 +37,37 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 	// Only allow known keys
 	allowed := map[string]bool{
-		"system_prompt_inject": true,
-		"response_cache_ttl":   true,
-		"user_max_rpm":         true,
+		"system_prompt_inject":   true,
+		"response_cache_ttl":     true,
+		"user_max_rpm":           true,
+		"prompt_logging_enabled": true,
+		"prompt_log_max_mb":      true,
 	}
 
 	for k, v := range req {
 		if !allowed[k] {
 			continue
 		}
+		if k == "prompt_logging_enabled" && v != "true" && v != "false" {
+			writeJSON(w, http.StatusBadRequest, errResp("prompt_logging_enabled must be true or false"))
+			return
+		}
+		if k == "prompt_log_max_mb" {
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil || n < 0 || n > 1000000 {
+				writeJSON(w, http.StatusBadRequest, errResp("prompt_log_max_mb must be between 0 and 1000000"))
+				return
+			}
+			v = strconv.Itoa(n)
+		}
 		if err := h.svc.Set(k, v); err != nil {
 			writeJSON(w, http.StatusInternalServerError, errResp("failed to update setting: "+k))
+			return
+		}
+	}
+	if _, changed := req["prompt_log_max_mb"]; changed {
+		if err := database.TrimConversationLogs(h.db, h.svc.GetInt("prompt_log_max_mb")); err != nil {
+			writeJSON(w, http.StatusInternalServerError, errResp("failed to trim conversation logs"))
 			return
 		}
 	}
