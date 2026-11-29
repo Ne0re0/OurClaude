@@ -136,3 +136,23 @@ func TestParseResponsesUsage(t *testing.T) {
 		t.Fatalf("response text = %q", conversation.ResponseText)
 	}
 }
+
+func TestParseResponsesUsageCapturesImageOnlyPrompt(t *testing.T) {
+	db, err := database.New("sqlite", filepath.Join(t.TempDir(), "image-log.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := `[{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,aGVsbG8="}]}]`
+	body := []byte(`{"model":"gpt-test","status":"completed","usage":{"input_tokens":0,"output_tokens":0},"output":[]}`)
+	parseAndLogUsage(body, false, 1, 2, "/responses", 200, 1, 0, input, db, nil, nil, nil)
+	var conversation database.ConversationLog
+	if err := db.First(&conversation).Error; err != nil {
+		t.Fatal(err)
+	}
+	if conversation.MessagesJSON != input {
+		t.Fatal("image prompt was not retained")
+	}
+	if conversation.UsageLogID == nil {
+		t.Fatal("conversation is not linked to usage")
+	}
+}

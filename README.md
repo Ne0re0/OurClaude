@@ -213,6 +213,7 @@ Runtime-editable values are also available on the Settings page.
 - Conversation logging can contain source code and prompts; set retention and access policies accordingly.
 - Web admin sessions last seven days by default. Each authenticated request renews the session and cookie for another seven days; an open dashboard checks in every 15 minutes. Logging out or revoking a session invalidates its renewed cookies. Set `JWT_EXPIRY_HOURS` to change the lifetime.
 - Admins can disable prompt logging and set a total conversation content limit in MB under Settings. `0` means unlimited; oldest conversations are deleted when the limit is reached. Usage logs are unaffected. SQLite may retain freed pages until vacuumed, so the database file can remain larger than the content limit.
+- Conversation capture switches on or off immediately in Settings. Turning it off stops saving new prompt and response content; existing conversations and request usage logs remain. The Logs page shows the current state, offers the viewer only when content exists, displays supported image attachments, and hides empty messages.
 - The `ourcodex` wrapper uses `OURCODEX_API_KEY` for the proxy and does not expose the selected upstream credential to clients.
 
 ## Development

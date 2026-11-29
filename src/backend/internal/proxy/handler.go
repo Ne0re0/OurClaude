@@ -809,7 +809,7 @@ func parseAndLogUsage(body []byte, isStreaming bool, userID, accountID uint, end
 	// Save conversation log only for successful requests with actual content.
 	// It is saved before the live-log publish so the published entry carries
 	// the conversation's own ID.
-	if len(messagesJSON) > 0 && messagesJSON != "null" && statusCode == 200 && (inputTokens > 0 || outputTokens > 0) && responseText.Len() > 0 && (settings == nil || settings.GetBool("prompt_logging_enabled")) {
+	if len(messagesJSON) > 0 && messagesJSON != "null" && messagesJSON != "[]" && messagesJSON != `""` && statusCode == 200 && (settings == nil || settings.GetBool("prompt_logging_enabled")) {
 		logID := entry.ID
 		maxMB := 0
 		if settings != nil {

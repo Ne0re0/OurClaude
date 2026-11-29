@@ -232,15 +232,24 @@ function SystemConfigSection() {
   const [saved, setSaved] = useState(false)
 
   useEffect(() => {
-    if (settings) setLocal(settings)
+    if (settings) setLocal(prev => Object.keys(prev).length ? { ...prev, prompt_logging_enabled: settings.prompt_logging_enabled } : settings)
   }, [settings])
 
   const mutation = useMutation({
     mutationFn: () => settingsApi.update(local),
     onSuccess: (data) => {
       qc.setQueryData(['settings'], data)
+      setLocal(data)
       setSaved(true)
       setTimeout(() => setSaved(false), 2000)
+    },
+  })
+
+  const promptMutation = useMutation({
+    mutationFn: (enabled: boolean) => settingsApi.update({ prompt_logging_enabled: String(enabled) }),
+    onSuccess: (data) => {
+      qc.setQueryData(['settings'], data)
+      setLocal(prev => ({ ...prev, prompt_logging_enabled: data.prompt_logging_enabled }))
     },
   })
 
@@ -257,7 +266,7 @@ function SystemConfigSection() {
         </div>
         <button
           onClick={() => mutation.mutate()}
-          disabled={mutation.isPending}
+          disabled={mutation.isPending || promptMutation.isPending}
           className="flex items-center gap-2 px-4 py-2 bg-brand-500 text-white rounded-lg text-sm hover:bg-brand-600 disabled:opacity-50"
         >
           {saved ? <><CheckCircle className="w-4 h-4" /> Saved</> : mutation.isPending ? 'Saving...' : 'Save'}
@@ -266,19 +275,24 @@ function SystemConfigSection() {
       <div className="space-y-5">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Prompt logging</label>
-            <button onClick={() => set('prompt_logging_enabled', local.prompt_logging_enabled === 'false' ? 'true' : 'false')}
-              className="w-full px-4 py-2 rounded-lg text-sm font-medium border border-gray-300 dark:border-gray-600 dark:text-white">
-              {local.prompt_logging_enabled === 'false' ? 'Disabled' : 'Enabled'}
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Conversation capture</label>
+            <button onClick={() => promptMutation.mutate(settings?.prompt_logging_enabled === 'false')}
+              disabled={promptMutation.isPending || mutation.isPending}
+              aria-pressed={settings?.prompt_logging_enabled !== 'false'}
+              className={`w-full px-4 py-2 rounded-lg text-sm font-medium border disabled:opacity-50 ${settings?.prompt_logging_enabled === 'false'
+                ? 'border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300'
+                : 'border-green-500 bg-green-50 text-green-800 dark:bg-green-900/20 dark:text-green-300'}`}>
+              {promptMutation.isPending ? 'Saving…' : settings?.prompt_logging_enabled === 'false' ? 'OFF — click to enable' : 'ON — click to disable'}
             </button>
-            <p className="mt-1 text-xs text-gray-400">Stores prompts and responses for conversation history. Usage totals remain available.</p>
+            <p className="mt-1 text-xs text-gray-400">Click applies immediately. OFF stops saving new conversations; existing conversations and request usage logs remain.</p>
+            {promptMutation.isError && <p className="mt-1 text-xs text-red-600">Could not update conversation capture. Please retry.</p>}
           </div>
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Prompt log limit (MB)</label>
             <input type="number" min={0} max={1000000} step={1} value={local.prompt_log_max_mb ?? '0'}
               onChange={e => set('prompt_log_max_mb', e.target.value)}
               className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg dark:bg-gray-700 dark:text-white" />
-            <p className="mt-1 text-xs text-gray-400">0 = unlimited. Oldest conversations are removed when the stored content exceeds this limit.</p>
+            <p className="mt-1 text-xs text-gray-400">Click Save above to apply. 0 = unlimited. A positive limit deletes oldest stored conversations when their content exceeds it.</p>
           </div>
         </div>
         <div>
