@@ -22,7 +22,7 @@ services:
       - OAUTH_REFRESH_URL=${OAUTH_REFRESH_URL:-https://auth.openai.com/oauth/token}
       - OAUTH_CLIENT_ID=${OAUTH_CLIENT_ID:-app_EMoamEEZ73f0CkXaXp7hrann}
       - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
-      - JWT_EXPIRY_HOURS=${JWT_EXPIRY_HOURS:-24}
+      - JWT_EXPIRY_HOURS=${JWT_EXPIRY_HOURS:-168}
       - POOL_RESET_INTERVAL_MINUTES=${POOL_RESET_INTERVAL_MINUTES:-}
       - USER_MAX_RPM=${USER_MAX_RPM:-0}
       - DIST_DIR=/usr/local/share/ourcodex

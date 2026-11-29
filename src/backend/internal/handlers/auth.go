@@ -1,8 +1,6 @@
 package handlers
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -67,11 +65,22 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A session row makes renewed cookies revocable.
+	if err := h.db.Create(&database.AdminSession{
+		AdminID: admin.ID, TokenHash: auth.HashToken(token), IP: r.RemoteAddr,
+		UserAgent: r.Header.Get("User-Agent"), LastUsedAt: time.Now(),
+		ExpiresAt: time.Now().Add(h.cfg.JWTExpiry),
+	}).Error; err != nil {
+		writeJSON(w, http.StatusInternalServerError, errResp("failed to create session"))
+		return
+	}
+
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.CookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(h.cfg.JWTExpiry.Seconds()),
 	})
@@ -83,16 +92,6 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Action:        "admin_login",
 		Target:        "admin:" + admin.Username,
 		Details:       "ip=" + r.RemoteAddr,
-	})
-
-	// Record session in DB for the Sessions page
-	h.db.Create(&database.AdminSession{
-		AdminID:    admin.ID,
-		TokenHash:  hashToken(token),
-		IP:         r.RemoteAddr,
-		UserAgent:  r.Header.Get("User-Agent"),
-		LastUsedAt: time.Now(),
-		ExpiresAt:  time.Now().Add(h.cfg.JWTExpiry),
 	})
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -107,6 +106,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie(auth.CookieName); err == nil {
+		if claims, err := auth.ValidateToken(cookie.Value, h.cfg.JWTSecret); err == nil {
+			h.db.Where("token_hash = ?", auth.SessionKey(claims, cookie.Value)).Delete(&database.AdminSession{})
+		}
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.CookieName,
 		Value:    "",
@@ -262,6 +266,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, errResp("failed to update password"))
 		return
 	}
+	h.db.Where("admin_id = ?", admin.ID).Delete(&database.AdminSession{})
 
 	// Invalidate session by clearing cookie
 	http.SetCookie(w, &http.Cookie{
@@ -273,11 +278,6 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	})
 
 	writeJSON(w, http.StatusOK, map[string]string{"message": "password changed, please log in again"})
-}
-
-func hashToken(token string) string {
-	h := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(h[:])
 }
 
 // helpers

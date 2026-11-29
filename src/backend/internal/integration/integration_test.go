@@ -242,6 +242,29 @@ func TestMe_Unauthenticated(t *testing.T) {
 	}
 }
 
+func TestRenewedSessionIsRevokedOnLogout(t *testing.T) {
+	ts, _ := setupServer(t)
+	loginCookies := login(t, ts)
+	me := getJSON(t, ts, "/api/auth/me", loginCookies)
+	if me.StatusCode != http.StatusOK {
+		t.Fatalf("me = %d", me.StatusCode)
+	}
+	renewed := me.Cookies()
+	if len(renewed) == 0 || renewed[0].MaxAge != 3600 {
+		t.Fatalf("renewal cookie = %#v", renewed)
+	}
+	logout := postJSON(t, ts, "/api/auth/logout", nil, renewed)
+	if logout.StatusCode != http.StatusOK {
+		t.Fatalf("logout = %d", logout.StatusCode)
+	}
+	if got := getJSON(t, ts, "/api/auth/me", renewed).StatusCode; got != http.StatusUnauthorized {
+		t.Fatalf("renewed token after logout = %d", got)
+	}
+	if got := getJSON(t, ts, "/api/auth/me", loginCookies).StatusCode; got != http.StatusUnauthorized {
+		t.Fatalf("original token after logout = %d", got)
+	}
+}
+
 func TestUserCRUD(t *testing.T) {
 	ts, _ := setupServer(t)
 	cookies := login(t, ts)

@@ -113,7 +113,7 @@ func (s *Server) SetupAdminRouter() http.Handler {
 	usersH := handlers.NewUsersHandler(s.db)
 	r.Get("/api/setup/{token}", usersH.SetupLinkFetch)
 
-	authMw := middleware.Authenticate(s.cfg)
+	authMw := middleware.Authenticate(s.cfg, s.db)
 	r.Group(func(r chi.Router) {
 		r.Use(authMw)
 
