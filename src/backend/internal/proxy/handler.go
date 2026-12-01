@@ -407,6 +407,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	const maxRetries = 3
 	var lastErr error
+	var rateLimitCount int
+	var rateLimitReason string
 	attemptedAccountIDs := make(map[uint]struct{}, maxRetries)
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
@@ -439,8 +441,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Account status is managed by the quota poller (based on real usage data)
 		// and the health checker, NOT by the proxy request handler.
 		if resp.StatusCode == http.StatusTooManyRequests {
+			reason := upstreamRateLimitReason(resp)
 			resp.Body.Close()
-			log.Printf("proxy: account %d got 429, trying next account", account.ID)
+			rateLimitCount++
+			if rateLimitCount == 1 {
+				rateLimitReason = reason
+			} else if rateLimitReason != reason {
+				rateLimitReason = ""
+			}
+			log.Printf("proxy: account %d (%s) got 429 for model %s: %s; trying next account", account.ID, account.Name, modelRequest.Model, reason)
 			lastErr = errors.New("rate limited")
 			continue
 		}
@@ -477,10 +486,61 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if lastErr != nil {
-		writeError(w, http.StatusBadGateway, "upstream error: "+lastErr.Error())
+		writeProxyFailure(w, modelRequest.Model, lastErr, rateLimitCount, len(attemptedAccountIDs), rateLimitReason)
 	} else {
 		writeError(w, http.StatusServiceUnavailable, "all accounts exhausted, try again later")
 	}
+}
+
+func writeProxyFailure(w http.ResponseWriter, model string, lastErr error, rateLimitCount, attemptedCount int, rateLimitReason string) {
+	if rateLimitCount > 0 && rateLimitCount == attemptedCount {
+		target := "the requested endpoint"
+		if model != "" {
+			target = "model " + model
+		}
+		msg := fmt.Sprintf("all %d attempted Claude accounts were rate limited for %s", rateLimitCount, target)
+		if rateLimitReason != "" && rateLimitReason != "rate limit exceeded (upstream gave no reason)" {
+			msg += ": " + rateLimitReason
+		}
+		writeError(w, http.StatusTooManyRequests, msg)
+		return
+	}
+	writeError(w, http.StatusBadGateway, "upstream error: "+lastErr.Error())
+}
+
+// upstreamRateLimitReason extracts a short, single-line explanation without
+// logging the full upstream response or any request credentials.
+func upstreamRateLimitReason(resp *http.Response) string {
+	const fallback = "rate limit exceeded (upstream gave no reason)"
+	var reader io.Reader = resp.Body
+	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+		gzipReader, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			return fallback
+		}
+		defer gzipReader.Close()
+		reader = gzipReader
+	}
+	body, err := io.ReadAll(io.LimitReader(reader, 4096))
+	if err != nil {
+		return fallback
+	}
+	var payload struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) != nil {
+		return fallback
+	}
+	reason := strings.Join(strings.Fields(payload.Error.Message), " ")
+	if reason == "" {
+		return fallback
+	}
+	if len(reason) > 300 {
+		reason = reason[:300]
+	}
+	return reason
 }
 
 func (h *Handler) filterModelList(body io.Reader, poolIDs []uint) ([]byte, error) {
