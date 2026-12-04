@@ -22,6 +22,8 @@ import (
 
 const usageURL = "https://api.anthropic.com/api/oauth/usage"
 
+const globalPollLimit = 6
+
 // apiResponse matches the Anthropic usage API response.
 type apiResponse struct {
 	FiveHour       *quotaWindow `json:"five_hour"`
@@ -52,6 +54,11 @@ type Poller struct {
 	failCountMu sync.Mutex
 	pollTimes   []time.Time // timestamps of recent polls for global rate limit
 	pollTimesMu sync.Mutex
+	// lastPolledAccountID keeps account selection fair when there are more OAuth
+	// accounts than the global rate limit allows in a single polling window.
+	lastPolledAccountID uint
+	pollCursorMu        sync.Mutex
+	pollAllMu           sync.Mutex
 }
 
 // New creates a quota poller.
@@ -93,8 +100,9 @@ func (p *Poller) getInterval() time.Duration {
 	return 3 * time.Minute // default: 1 poll every 3 minutes
 }
 
-// globalRateLimitOK returns true if we haven't exceeded 6 polls in the last 10 minutes.
-func (p *Poller) globalRateLimitOK() bool {
+// availablePollSlots returns the number of polls still allowed in the current
+// 10-minute global rate-limit window.
+func (p *Poller) availablePollSlots() int {
 	p.pollTimesMu.Lock()
 	defer p.pollTimesMu.Unlock()
 	cutoff := time.Now().Add(-10 * time.Minute)
@@ -106,7 +114,7 @@ func (p *Poller) globalRateLimitOK() bool {
 		}
 	}
 	p.pollTimes = fresh
-	return len(p.pollTimes) < 6
+	return max(globalPollLimit-len(p.pollTimes), 0)
 }
 
 func (p *Poller) recordPoll() {
@@ -116,15 +124,19 @@ func (p *Poller) recordPoll() {
 }
 
 func (p *Poller) pollAll() {
-	if !p.globalRateLimitOK() {
+	p.pollAllMu.Lock()
+	defer p.pollAllMu.Unlock()
+
+	availableSlots := p.availablePollSlots()
+	if availableSlots == 0 {
 		log.Println("quota: skipping poll cycle — global rate limit (6/10min) reached")
 		return
 	}
 
 	var accounts []database.ClaudeAccount
-	p.db.Where("account_type = ?", "oauth").Find(&accounts)
+	p.db.Where("account_type = ?", "oauth").Order("id ASC").Find(&accounts)
 
-	for _, acc := range accounts {
+	for _, acc := range p.nextAccountBatch(accounts, availableSlots) {
 		// Skip accounts in backoff (failed too many times recently)
 		p.failCountMu.Lock()
 		fails := p.failCount[acc.ID]
@@ -137,9 +149,6 @@ func (p *Poller) pollAll() {
 			}
 		}
 
-		if !p.globalRateLimitOK() {
-			break // stop this cycle if we hit the global limit mid-batch
-		}
 		p.recordPoll()
 		if err := p.fetchOne(acc); err == nil {
 			// Success: reset failure count
@@ -177,6 +186,37 @@ func (p *Poller) pollAll() {
 			})
 		}
 	}
+}
+
+// nextAccountBatch returns up to limit accounts, continuing after the account
+// selected by the previous batch. Without this rotation, accounts beyond the
+// first globalPollLimit rows are never polled when the account pool is larger
+// than the global quota API allowance.
+func (p *Poller) nextAccountBatch(accounts []database.ClaudeAccount, limit int) []database.ClaudeAccount {
+	if len(accounts) == 0 || limit <= 0 {
+		return nil
+	}
+
+	p.pollCursorMu.Lock()
+	defer p.pollCursorMu.Unlock()
+
+	start := 0
+	if p.lastPolledAccountID != 0 {
+		for i, account := range accounts {
+			if account.ID > p.lastPolledAccountID {
+				start = i
+				break
+			}
+		}
+	}
+
+	count := min(limit, len(accounts))
+	batch := make([]database.ClaudeAccount, 0, count)
+	for i := 0; i < count; i++ {
+		batch = append(batch, accounts[(start+i)%len(accounts)])
+	}
+	p.lastPolledAccountID = batch[len(batch)-1].ID
+	return batch
 }
 
 // PollNow triggers an immediate poll of all accounts (for manual refresh button).
