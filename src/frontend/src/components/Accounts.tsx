@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { accountsApi, poolsApi, usersApi, quotasApi, Account, Pool, User, AccountQuotaData } from '../lib/api'
 import { Link, useNavigate } from 'react-router-dom'
-import { Plus, Trash2, RefreshCw, RotateCcw, CheckCircle, AlertCircle, Clock, X, KeyRound, Pencil, Link2Off, BarChart2, Power, Key, ExternalLink, Loader2 } from 'lucide-react'
+import { Plus, Trash2, RefreshCw, RotateCcw, CheckCircle, AlertCircle, Clock, X, KeyRound, Pencil, Link2Off, BarChart2, Power, Key, ExternalLink, Loader2, LogIn } from 'lucide-react'
 import { OAuthService } from './services/oauth.js'
 import { useToast } from './ToastProvider'
 import { copyToClipboard } from '../lib/clipboard'
+import ReauthenticateAccountModal from './ReauthenticateAccountModal'
 
 function ConfirmModal({ title, message, confirmLabel, onConfirm, onCancel, danger }: {
   title: string; message: string; confirmLabel?: string
@@ -548,6 +549,7 @@ export default function Accounts() {
   const navigate = useNavigate()
   const [showAdd, setShowAdd] = useState(false)
   const [editAccount, setEditAccount] = useState<Account | null>(null)
+  const [reauthAccount, setReauthAccount] = useState<Account | null>(null)
   const [credAccount, setCredAccount] = useState<Account | null>(null)
   const [quotaAccount, setQuotaAccount] = useState<Account | null>(null)
   const [confirmAction, setConfirmAction] = useState<{ title: string; message: string; confirmLabel: string; danger: boolean; action: () => void } | null>(null)
@@ -718,6 +720,15 @@ export default function Accounts() {
                           <RefreshCw className="w-4 h-4" />
                         </button>
                       )}
+                      {!isApiKey(account) && (
+                        <button
+                          title="Re-authenticate account"
+                          onClick={() => setReauthAccount(account)}
+                          className={`p-1.5 rounded ${account.status === 'error' ? 'text-red-500 hover:text-red-700' : 'text-gray-400 hover:text-brand-500'}`}
+                        >
+                          <LogIn className="w-4 h-4" />
+                        </button>
+                      )}
                       <button
                         title={account.status === 'disabled' ? 'Enable' : 'Disable'}
                         onClick={() => toggleMutation.mutate(account.id)}
@@ -788,6 +799,7 @@ export default function Accounts() {
       </div>
 
       {showAdd && <AddAccountModal pools={pools} defaultType={tab} onClose={() => setShowAdd(false)} />}
+      {reauthAccount && <ReauthenticateAccountModal account={reauthAccount} onClose={() => setReauthAccount(null)} />}
       {editAccount && <EditAccountModal account={editAccount} pools={pools} onClose={() => setEditAccount(null)} />}
       {credAccount && <CredentialsModal account={credAccount} onClose={() => setCredAccount(null)} />}
       {quotaAccount && <QuotaModal account={quotaAccount} onClose={() => setQuotaAccount(null)} />}

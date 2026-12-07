@@ -112,6 +112,8 @@ export const accountsApi = {
                  put<Account>(`/admin/accounts/${id}`, body),
   delete:      (id: number) => del(`/admin/accounts/${id}`),
   refresh:     (id: number) => post<{ expires_at: string }>(`/admin/accounts/${id}/refresh`),
+  reauthenticate: (id: number, credentialsJson: string) =>
+                 post<Account>(`/admin/accounts/${id}/reauthenticate`, { credentials_json: credentialsJson }),
   reset:       (id: number) => post(`/admin/accounts/${id}/reset`),
   test:        (id: number) => post<{ status_code: number; ok: boolean }>(`/admin/accounts/${id}/test`),
   credentials: (id: number) => get<Record<string, unknown>>(`/admin/accounts/${id}/credentials`),

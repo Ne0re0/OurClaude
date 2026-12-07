@@ -166,6 +166,47 @@ func (r *Refresher) RefreshToken(db *gorm.DB, account *database.ClaudeAccount) e
 	return nil
 }
 
+// ReplaceCredentials installs credentials obtained from a fresh interactive
+// login. It shares the per-account lock with automatic refreshes so a refresh
+// that started with the old token cannot overwrite the newly authenticated
+// session.
+func (r *Refresher) ReplaceCredentials(db *gorm.DB, account *database.ClaudeAccount, accessToken, refreshToken string, expiresAt time.Time) error {
+	val, _ := r.refreshMu.LoadOrStore(account.ID, &sync.Mutex{})
+	mu := val.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+
+	encAccess, err := r.enc.Encrypt(accessToken)
+	if err != nil {
+		return fmt.Errorf("encrypt access token: %w", err)
+	}
+	encRefresh, err := r.enc.Encrypt(refreshToken)
+	if err != nil {
+		return fmt.Errorf("encrypt refresh token: %w", err)
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(refreshToken)))
+	updates := map[string]interface{}{
+		"access_token":       encAccess,
+		"refresh_token":      encRefresh,
+		"refresh_token_hash": hash,
+		"expires_at":         expiresAt,
+		"status":             "active",
+		"last_error":         "",
+	}
+	if err := db.Model(&database.ClaudeAccount{}).Where("id = ?", account.ID).Updates(updates).Error; err != nil {
+		return err
+	}
+
+	account.AccessToken = accessToken
+	account.RefreshToken = refreshToken
+	account.RefreshTokenHash = hash
+	account.ExpiresAt = expiresAt
+	account.Status = "active"
+	account.LastError = ""
+	r.recordSuccess(account.ID)
+	return nil
+}
+
 // EnsureValid refreshes the token if it expires within 5 minutes.
 // account must hold DECRYPTED tokens; on return it holds a decrypted, valid access token.
 func (r *Refresher) EnsureValid(db *gorm.DB, account *database.ClaudeAccount) error {

@@ -390,6 +390,87 @@ func (h *AccountsHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Reauthenticate replaces an OAuth account's expired or revoked credentials
+// while preserving the account row, pool assignments and usage history.
+func (h *AccountsHandler) Reauthenticate(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errResp("invalid id"))
+		return
+	}
+
+	var account database.ClaudeAccount
+	if err := h.db.First(&account, id).Error; err != nil {
+		writeJSON(w, http.StatusNotFound, errResp("account not found"))
+		return
+	}
+	if account.AccountType == "apikey" {
+		writeJSON(w, http.StatusBadRequest, errResp("API key accounts cannot be re-authenticated"))
+		return
+	}
+
+	var req struct {
+		CredentialsJSON string `json:"credentials_json"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, errResp("invalid request body"))
+		return
+	}
+
+	var creds credentialsJSON
+	if req.CredentialsJSON == "" || json.Unmarshal([]byte(req.CredentialsJSON), &creds) != nil {
+		writeJSON(w, http.StatusBadRequest, errResp("invalid credentials JSON format"))
+		return
+	}
+	oauthCreds := creds.ClaudeAiOauth
+	if oauthCreds.AccessToken == "" || oauthCreds.RefreshToken == "" {
+		writeJSON(w, http.StatusBadRequest, errResp("credentials must contain claudeAiOauth.accessToken and claudeAiOauth.refreshToken"))
+		return
+	}
+
+	subscriptionLevel, err := normalizeSubscriptionLevel(oauthCreds.SubscriptionType)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errResp(err.Error()))
+		return
+	}
+	expiresAt := time.Now().Add(time.Hour)
+	if oauthCreds.ExpiresAt > 0 {
+		expiresAt = time.UnixMilli(oauthCreds.ExpiresAt)
+	}
+	hash := refreshTokenHash(oauthCreds.RefreshToken)
+
+	var duplicate int64
+	if err := h.db.Model(&database.ClaudeAccount{}).
+		Where("refresh_token_hash = ? AND id != ?", hash, account.ID).
+		Count(&duplicate).Error; err != nil {
+		writeJSON(w, http.StatusInternalServerError, errResp("failed to check credentials"))
+		return
+	}
+	if duplicate > 0 {
+		writeJSON(w, http.StatusConflict, errResp("these OAuth credentials are already used by another account"))
+		return
+	}
+
+	if err := h.oauth.ReplaceCredentials(h.db, &account, oauthCreds.AccessToken, oauthCreds.RefreshToken, expiresAt); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errResp("failed to update OAuth credentials"))
+		return
+	}
+	if subscriptionLevel != "" {
+		if err := h.db.Model(&database.ClaudeAccount{}).Where("id = ?", account.ID).
+			Update("subscription_level", subscriptionLevel).Error; err != nil {
+			writeJSON(w, http.StatusInternalServerError, errResp("failed to update subscription level"))
+			return
+		}
+	}
+
+	if err := h.db.Preload("Pools").First(&account, account.ID).Error; err != nil {
+		writeJSON(w, http.StatusInternalServerError, errResp("failed to reload account"))
+		return
+	}
+	logAudit(h.db, r, "reauthenticate_account", "account:"+account.Name, "")
+	writeJSON(w, http.StatusOK, account)
+}
+
 func (h *AccountsHandler) Reset(w http.ResponseWriter, r *http.Request) {
 	id, err := parseID(r)
 	if err != nil {

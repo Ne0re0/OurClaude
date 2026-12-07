@@ -180,6 +180,7 @@ func (s *Server) SetupAdminRouter() http.Handler {
 		r.Put("/api/admin/accounts/{id}", accountsH.Update)
 		r.Delete("/api/admin/accounts/{id}", accountsH.Delete)
 		r.Post("/api/admin/accounts/{id}/refresh", accountsH.Refresh)
+		r.Post("/api/admin/accounts/{id}/reauthenticate", accountsH.Reauthenticate)
 		r.Post("/api/admin/accounts/{id}/reset", accountsH.Reset)
 		r.Post("/api/admin/accounts/{id}/test", accountsH.Test)
 		r.Post("/api/admin/accounts/{id}/toggle", accountsH.ToggleStatus)

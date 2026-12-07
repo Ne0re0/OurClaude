@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { accountsApi, quotasApi, Account, AccountQuotaData } from '../lib/api'
-import { ArrowLeft, CheckCircle, RefreshCw, Power, Trash2, AlertTriangle, Clock, XCircle } from 'lucide-react'
+import { ArrowLeft, CheckCircle, RefreshCw, Power, Trash2, AlertTriangle, Clock, XCircle, LogIn } from 'lucide-react'
 import { useToast } from './ToastProvider'
+import ReauthenticateAccountModal from './ReauthenticateAccountModal'
 
 function fmtTokens(n: number) {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
@@ -106,6 +107,7 @@ export default function AccountDetail() {
   const [confirmAction, setConfirmAction] = useState<{
     title: string; message: string; confirmLabel: string; danger: boolean; action: () => void
   } | null>(null)
+  const [showReauthenticate, setShowReauthenticate] = useState(false)
 
   // Fetch account list and find this one
   const { data: accounts = [], isLoading: accountsLoading } = useQuery({
@@ -305,6 +307,15 @@ export default function AccountDetail() {
 
           {isOAuth && (
             <button
+              onClick={() => setShowReauthenticate(true)}
+              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm transition-colors ${account.status === 'error' ? 'bg-red-50 text-red-600 hover:bg-red-100 dark:bg-red-900/20 dark:text-red-400 dark:hover:bg-red-900/40' : 'bg-brand-50 text-brand-600 hover:bg-brand-100 dark:bg-brand-900/20 dark:text-brand-400'}`}
+            >
+              <LogIn className="w-4 h-4" /> Re-authenticate
+            </button>
+          )}
+
+          {isOAuth && (
+            <button
               onClick={() => refreshMutation.mutate()}
               disabled={refreshMutation.isPending}
               className="flex items-center gap-2 px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg text-sm hover:bg-gray-200 dark:hover:bg-gray-600 disabled:opacity-50 transition-colors"
@@ -357,6 +368,7 @@ export default function AccountDetail() {
           onCancel={() => setConfirmAction(null)}
         />
       )}
+      {showReauthenticate && <ReauthenticateAccountModal account={account} onClose={() => setShowReauthenticate(false)} />}
     </div>
   )
 }
