@@ -239,6 +239,9 @@ non-empty MySQL destination, copies all tables in one MySQL transaction while
 preserving primary keys, and verifies every table's row count before commit.
 Legacy timestamps older than MySQL's minimum `DATETIME` (year 1000), including
 SQLite zero times, are converted to `1000-01-01` and reported by the utility.
+Optional references to deleted users are cleared, while orphaned join-table or
+cached-quota rows are skipped and reported; their parent records no longer
+exist, so those rows have no application-visible meaning.
 
 Keep `JWT_SECRET` and `ENCRYPTION_KEY` unchanged during the database migration;
 changing the encryption key would make stored OAuth credentials unreadable.

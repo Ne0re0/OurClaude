@@ -33,10 +33,20 @@ func main() {
 		log.Fatalf("migration failed (destination transaction rolled back): %v", err)
 	}
 	for _, table := range report.Tables {
-		fmt.Printf("%-24s %d\n", table.Table, table.Rows)
+		fmt.Printf("%-24s %d", table.Table, table.Rows)
+		if table.Skipped > 0 {
+			fmt.Printf(" (skipped %d orphan rows)", table.Skipped)
+		}
+		fmt.Println()
 	}
 	if report.NormalizedZeroTimes > 0 {
 		fmt.Printf("warning: normalized %d pre-1000 timestamps to MySQL's minimum DATETIME value\n", report.NormalizedZeroTimes)
+	}
+	if report.NormalizedOrphanReferences > 0 {
+		fmt.Printf("warning: cleared %d optional references to deleted records\n", report.NormalizedOrphanReferences)
+	}
+	if report.SkippedOrphanRows > 0 {
+		fmt.Printf("warning: skipped %d orphan join/cache rows\n", report.SkippedOrphanRows)
 	}
 	fmt.Printf("migration complete: %d rows across %d tables\n", report.TotalRows, len(report.Tables))
 }

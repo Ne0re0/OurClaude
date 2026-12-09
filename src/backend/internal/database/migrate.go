@@ -17,14 +17,17 @@ import (
 const defaultMigrationBatchSize = 500
 
 type TableMigration struct {
-	Table string
-	Rows  int64
+	Table   string
+	Rows    int64
+	Skipped int64
 }
 
 type MigrationReport struct {
-	Tables              []TableMigration
-	TotalRows           int64
-	NormalizedZeroTimes int64
+	Tables                     []TableMigration
+	TotalRows                  int64
+	NormalizedZeroTimes        int64
+	NormalizedOrphanReferences int64
+	SkippedOrphanRows          int64
 }
 
 // OpenSQLiteReadOnly opens an existing SQLite database without applying schema
@@ -84,14 +87,26 @@ func Migrate(source, destination *gorm.DB, batchSize int) (*MigrationReport, err
 				if err := sourceTx.Model(model).Count(&sourceCount).Error; err != nil {
 					return fmt.Errorf("count source table %s: %w", table, err)
 				}
+				expectedCount := sourceCount
+				var skipped int64
+				if destinationTx.Dialector.Name() == "mysql" {
+					normalized, omitted, err := mysqlOrphanCounts(sourceTx, model)
+					if err != nil {
+						return fmt.Errorf("inspect source table %s: %w", table, err)
+					}
+					report.NormalizedOrphanReferences += normalized
+					report.SkippedOrphanRows += omitted
+					skipped = omitted
+					expectedCount -= omitted
+				}
 				if err := destinationTx.Model(model).Count(&destinationCount).Error; err != nil {
 					return fmt.Errorf("count destination table %s: %w", table, err)
 				}
 				if destinationCount != 0 {
 					return fmt.Errorf("destination table %s is not empty (%d rows); refusing to merge databases", table, destinationCount)
 				}
-				report.Tables = append(report.Tables, TableMigration{Table: table, Rows: sourceCount})
-				report.TotalRows += sourceCount
+				report.Tables = append(report.Tables, TableMigration{Table: table, Rows: expectedCount, Skipped: skipped})
+				report.TotalRows += expectedCount
 			}
 
 			for index, model := range schemaModels() {
@@ -102,10 +117,19 @@ func Migrate(source, destination *gorm.DB, batchSize int) (*MigrationReport, err
 					if batch.RowsAffected == 0 {
 						return nil
 					}
+					destinationBatch := slice.Interface()
 					if destinationTx.Dialector.Name() == "mysql" {
 						report.NormalizedZeroTimes += normalizeMySQLTimes(slice.Elem())
+						var err error
+						destinationBatch, err = prepareMySQLBatch(sourceTx, slice.Interface())
+						if err != nil {
+							return fmt.Errorf("prepare table %s: %w", table, err)
+						}
+						if reflect.ValueOf(destinationBatch).Elem().Len() == 0 {
+							return nil
+						}
 					}
-					if err := destinationTx.Omit(clause.Associations).CreateInBatches(slice.Interface(), batchSize).Error; err != nil {
+					if err := destinationTx.Omit(clause.Associations).CreateInBatches(destinationBatch, batchSize).Error; err != nil {
 						return fmt.Errorf("copy table %s: %w", table, err)
 					}
 					return nil
@@ -128,6 +152,70 @@ func Migrate(source, destination *gorm.DB, batchSize int) (*MigrationReport, err
 		return nil, err
 	}
 	return report, nil
+}
+
+func mysqlOrphanCounts(source *gorm.DB, model any) (normalized, skipped int64, err error) {
+	switch model.(type) {
+	case *DownloadLink:
+		err = source.Model(&DownloadLink{}).
+			Where("user_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM users WHERE users.id = download_links.user_id)").
+			Count(&normalized).Error
+	case *InvitePool:
+		err = source.Model(&InvitePool{}).
+			Where("NOT EXISTS (SELECT 1 FROM invite_tokens WHERE invite_tokens.id = invite_pools.invite_id)").
+			Count(&skipped).Error
+	case *AccountQuota:
+		err = source.Model(&AccountQuota{}).
+			Where("NOT EXISTS (SELECT 1 FROM claude_accounts WHERE claude_accounts.id = account_quota.account_id)").
+			Count(&skipped).Error
+	}
+	return normalized, skipped, err
+}
+
+func prepareMySQLBatch(source *gorm.DB, batch any) (any, error) {
+	switch rows := batch.(type) {
+	case *[]DownloadLink:
+		prepared := append([]DownloadLink(nil), (*rows)...)
+		for index := range prepared {
+			userID := prepared[index].UserID
+			if userID == nil {
+				continue
+			}
+			var count int64
+			if err := source.Model(&User{}).Where("id = ?", *userID).Count(&count).Error; err != nil {
+				return nil, err
+			}
+			if count == 0 {
+				prepared[index].UserID = nil
+			}
+		}
+		return &prepared, nil
+	case *[]InvitePool:
+		kept := make([]InvitePool, 0, len(*rows))
+		for _, row := range *rows {
+			var count int64
+			if err := source.Model(&InviteToken{}).Where("id = ?", row.InviteID).Count(&count).Error; err != nil {
+				return nil, err
+			}
+			if count > 0 {
+				kept = append(kept, row)
+			}
+		}
+		return &kept, nil
+	case *[]AccountQuota:
+		kept := make([]AccountQuota, 0, len(*rows))
+		for _, row := range *rows {
+			var count int64
+			if err := source.Model(&ClaudeAccount{}).Where("id = ?", row.AccountID).Count(&count).Error; err != nil {
+				return nil, err
+			}
+			if count > 0 {
+				kept = append(kept, row)
+			}
+		}
+		return &kept, nil
+	}
+	return batch, nil
 }
 
 var (
