@@ -438,8 +438,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// On 429 or 401: don't change account status — just try next account.
-		// Account status is managed by the quota poller (based on real usage data)
-		// and the health checker, NOT by the proxy request handler.
+		// Account status is normally managed by the quota poller (based on real
+		// usage data) and the health checker. A subscription-disabled 403 is the
+		// exception: it will not clear by retrying the same account, so remove that
+		// account from normal rotation and try another one.
 		if resp.StatusCode == http.StatusTooManyRequests {
 			reason := upstreamRateLimitReason(resp)
 			resp.Body.Close()
@@ -459,6 +461,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			log.Printf("proxy: account %d got 401 (token expired/invalid), trying next account", account.ID)
 			lastErr = errors.New("account credentials rejected")
 			continue
+		}
+		if resp.StatusCode == http.StatusForbidden {
+			if unavailable, reason := upstreamOAuthAccountUnavailable(resp); unavailable {
+				resp.Body.Close()
+				h.pool.MarkError(account.ID, "subscription unavailable: "+reason)
+				log.Printf("proxy: account %d (%s) subscription unavailable (%s), trying next account", account.ID, account.Name, reason)
+				lastErr = errors.New("account subscription unavailable")
+				continue
+			}
 		}
 		if strings.HasPrefix(strings.ToLower(modelRequest.Model), "claude-mythos-") && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) {
 			resp.Body.Close()
@@ -541,6 +552,46 @@ func upstreamRateLimitReason(resp *http.Response) string {
 		reason = reason[:300]
 	}
 	return reason
+}
+
+// upstreamOAuthAccountUnavailable identifies the permanent-for-this-account
+// 403 Anthropic returns when an OAuth organization, seat, plan, or subscription
+// no longer permits Claude Code. The response body is restored before return so
+// unrelated 403 responses can still be forwarded to the caller unchanged.
+func upstreamOAuthAccountUnavailable(resp *http.Response) (bool, string) {
+	const maxErrorBody = 64 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody+1))
+	if err != nil {
+		return false, ""
+	}
+	resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), resp.Body))
+
+	decoded := decodeBody(body, resp.Header.Get("Content-Encoding"))
+	var payload struct {
+		Error struct {
+			Message string `json:"message"`
+			Details struct {
+				ErrorCode string `json:"error_code"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(decoded, &payload) != nil {
+		return false, ""
+	}
+
+	code := strings.ToLower(strings.TrimSpace(payload.Error.Details.ErrorCode))
+	switch code {
+	case "oauth_org_not_allowed", "oauth_not_allowed_for_organization":
+		return true, code
+	}
+
+	// Older Anthropic responses omitted details.error_code. Keep the fallback
+	// narrow so model-, policy-, and content-related 403s are not rotated away.
+	message := strings.Join(strings.Fields(payload.Error.Message), " ")
+	if strings.EqualFold(strings.TrimSuffix(message, "."), "OAuth authentication is currently not allowed for this organization") {
+		return true, message
+	}
+	return false, ""
 }
 
 func (h *Handler) filterModelList(body io.Reader, poolIDs []uint) ([]byte, error) {
