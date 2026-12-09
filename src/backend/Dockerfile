@@ -29,6 +29,10 @@ RUN CGO_ENABLED=1 GOOS=linux go build -tags prod \
     -ldflags="-s -w" \
     -o /claude-proxy ./cmd/server/
 
+# Offline SQLite -> MySQL migration utility used during a controlled cutover.
+RUN CGO_ENABLED=1 GOOS=linux go build -ldflags="-s -w" \
+    -o /ourclaude-migrate ./cmd/migrate-sqlite-to-mysql/
+
 # Cross-compile ourclaude client (no CGO needed)
 # Set CLI_PLATFORMS to a comma-separated list to compile only specific targets.
 # Default: all. Example: CLI_PLATFORMS=linux-amd64
@@ -53,6 +57,7 @@ RUN addgroup -S -g 10001 app && adduser -S -D -H -u 10001 -G app app \
     && mkdir -p /data /usr/local/share/cl && chown app:app /data
 
 COPY --from=go-builder /claude-proxy /usr/local/bin/claude-proxy
+COPY --from=go-builder /ourclaude-migrate /usr/local/bin/ourclaude-migrate
 COPY --from=go-builder /dist/ /usr/local/share/cl/
 
 USER app

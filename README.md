@@ -216,8 +216,10 @@ All settings can be configured via environment variables. Runtime-editable setti
 |----------|---------|-------------|
 | `WEB_PORT` | 3000 | Web server port |
 | `ANTHROPIC_URL` | https://api.anthropic.com | Upstream API URL |
-| `DB_TYPE` | sqlite | Database type (sqlite/postgres) |
+| `DB_TYPE` | sqlite | Database type (`sqlite`, `postgres`, or `mysql`) |
 | `DB_PATH` | /data/claude-proxy.db | SQLite file path |
+| `POSTGRES_DSN` | | PostgreSQL connection string when `DB_TYPE=postgres` |
+| `MYSQL_DSN` | | Go MySQL DSN when `DB_TYPE=mysql` |
 | `CORS_ORIGINS` | * | Allowed CORS origins |
 | `REDIS_URL` | | Redis URL for distributed rate limiting |
 | `POOL_RESET_INTERVAL_MINUTES` | 0 | Auto-reset exhausted accounts interval |
@@ -226,6 +228,63 @@ All settings can be configured via environment variables. Runtime-editable setti
 | `PROMPT_CACHE_INJECT` | true | Auto-inject cache_control markers |
 | `RESPONSE_CACHE_TTL_SECONDS` | 0 | Response cache TTL (0=disabled) |
 | `USER_MAX_RPM` | 0 | Default rate limit per user (0=unlimited) |
+
+---
+
+## Migrating an existing SQLite instance to MySQL
+
+The migration is an offline cutover: stop OurClaude first so the SQLite file
+cannot change while it is copied. The utility opens SQLite read-only, refuses a
+non-empty MySQL destination, copies all tables in one MySQL transaction while
+preserving primary keys, and verifies every table's row count before commit.
+Legacy timestamps older than MySQL's minimum `DATETIME` (year 1000), including
+SQLite zero times, are converted to `1000-01-01` and reported by the utility.
+
+Keep `JWT_SECRET` and `ENCRYPTION_KEY` unchanged during the database migration;
+changing the encryption key would make stored OAuth credentials unreadable.
+
+For the Compose-managed MySQL 8.4 service, add these values to `.env` (use
+independent random passwords and escape the password as required by the Go
+MySQL DSN format):
+
+```dotenv
+MYSQL_PASSWORD=replace-with-a-random-password
+MYSQL_ROOT_PASSWORD=replace-with-another-random-password
+MYSQL_DSN=ourclaude:replace-with-a-random-password@tcp(mysql:3306)/ourclaude?charset=utf8mb4&parseTime=true&loc=UTC
+```
+
+Then perform the cutover from the repository directory:
+
+```bash
+# 1. Stop application writes and back up the complete SQLite data directory
+#    (this also captures any SQLite WAL/SHM sidecar files).
+docker compose stop claude-proxy
+cp -a data "data.sqlite-backup-$(date +%Y%m%d-%H%M%S)"
+
+# 2. Start only MySQL and wait for its health check.
+docker compose -f docker-compose.yml -f docker-compose.mysql.yml up -d mysql
+
+# 3. Build the image containing the migration utility, then copy and verify.
+docker compose -f docker-compose.yml -f docker-compose.mysql.yml build claude-proxy
+docker compose -f docker-compose.yml -f docker-compose.mysql.yml run --rm --no-deps \
+  --entrypoint ourclaude-migrate claude-proxy \
+  --sqlite /data/claude-proxy.db
+
+# 4. Only after the command reports success, start OurClaude on MySQL.
+docker compose -f docker-compose.yml -f docker-compose.mysql.yml up -d claude-proxy
+docker compose -f docker-compose.yml -f docker-compose.mysql.yml ps
+docker compose -f docker-compose.yml -f docker-compose.mysql.yml logs --tail=100 claude-proxy
+```
+
+Do not rerun the migration against a populated destination. To retry after a
+successful migration, create a fresh empty MySQL database; the utility refuses
+to merge with existing data. Keep the SQLite backup until application checks
+and a MySQL backup have both completed. Rollback consists of stopping the app
+and starting it again with the original Compose file and SQLite database.
+
+For an externally managed MySQL server, omit `docker-compose.mysql.yml`, create
+an empty `utf8mb4` database, run `ourclaude-migrate` with its DSN, then set
+`DB_TYPE=mysql` and `MYSQL_DSN` for the application.
 
 ---
 

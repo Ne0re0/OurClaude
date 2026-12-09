@@ -28,6 +28,7 @@ services:
       - REDIS_URL=${REDIS_URL:-}
       - DB_TYPE=${DB_TYPE:-sqlite}
       - POSTGRES_DSN=${POSTGRES_DSN:-}
+      - MYSQL_DSN=${MYSQL_DSN:-}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/healthz"]

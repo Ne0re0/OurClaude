@@ -4,7 +4,7 @@ import "time"
 
 type Admin struct {
 	ID           uint      `gorm:"primarykey" json:"id"`
-	Username     string    `gorm:"uniqueIndex;not null" json:"username"`
+	Username     string    `gorm:"size:191;uniqueIndex;not null" json:"username"`
 	PasswordHash string    `gorm:"not null" json:"-"`
 	TOTPSecret   string    `json:"-"`
 	TOTPEnabled  bool      `gorm:"default:false" json:"totp_enabled"`
@@ -14,7 +14,7 @@ type Admin struct {
 
 type Pool struct {
 	ID                uint            `gorm:"primarykey" json:"id"`
-	Name              string          `gorm:"uniqueIndex;not null" json:"name"`
+	Name              string          `gorm:"size:191;uniqueIndex;not null" json:"name"`
 	Description       string          `json:"description"`
 	DailyTokenQuota   int             `gorm:"default:0" json:"daily_token_quota"`   // 0 = unlimited
 	MonthlyTokenQuota int             `gorm:"default:0" json:"monthly_token_quota"` // 0 = unlimited
@@ -31,7 +31,7 @@ type ClaudeAccount struct {
 	Name              string     `gorm:"not null" json:"name"`
 	AccessToken       string     `gorm:"not null" json:"-"`
 	RefreshToken      string     `gorm:"not null" json:"-"`
-	RefreshTokenHash  string     `gorm:"uniqueIndex" json:"-"` // SHA256 of plaintext refresh token for dedup
+	RefreshTokenHash  string     `gorm:"size:191;uniqueIndex" json:"-"` // SHA256 of plaintext refresh token for dedup
 	ExpiresAt         time.Time  `json:"expires_at"`
 	AccountType       string     `gorm:"default:'oauth'" json:"account_type"` // "oauth" or "apikey"
 	SubscriptionLevel string     `json:"subscription_level"`
@@ -46,7 +46,7 @@ type ClaudeAccount struct {
 type User struct {
 	ID                uint       `gorm:"primarykey" json:"id"`
 	Name              string     `gorm:"not null" json:"name"`
-	APIToken          string     `gorm:"uniqueIndex;not null" json:"api_token"`
+	APIToken          string     `gorm:"size:191;uniqueIndex;not null" json:"api_token"`
 	Pools             []*Pool    `gorm:"many2many:user_pools;joinForeignKey:UserID;joinReferences:PoolID" json:"pools,omitempty"`
 	Active            bool       `gorm:"default:true" json:"active"`
 	TokenExpiresAt    *time.Time `json:"token_expires_at,omitempty"`
@@ -101,7 +101,7 @@ type AuditLog struct {
 
 type InviteToken struct {
 	ID        uint       `gorm:"primarykey" json:"id"`
-	Token     string     `gorm:"uniqueIndex;not null" json:"token"`
+	Token     string     `gorm:"size:191;uniqueIndex;not null" json:"token"`
 	Pools     []*Pool    `gorm:"many2many:invite_pools;joinForeignKey:InviteID;joinReferences:PoolID" json:"pools,omitempty"`
 	Label     string     `json:"label"`
 	MultiUse  bool       `gorm:"default:false" json:"multi_use"`
@@ -116,7 +116,7 @@ type AdminSession struct {
 	ID         uint      `gorm:"primarykey" json:"id"`
 	AdminID    uint      `gorm:"not null;index" json:"admin_id"`
 	Admin      *Admin    `gorm:"foreignKey:AdminID" json:"admin,omitempty"`
-	TokenHash  string    `gorm:"uniqueIndex;not null" json:"-"`
+	TokenHash  string    `gorm:"size:191;uniqueIndex;not null" json:"-"`
 	IP         string    `json:"ip"`
 	UserAgent  string    `json:"user_agent"`
 	LastUsedAt time.Time `json:"last_used_at"`
@@ -126,14 +126,14 @@ type AdminSession struct {
 
 type ModelAlias struct {
 	ID        uint      `gorm:"primarykey" json:"id"`
-	Alias     string    `gorm:"uniqueIndex;not null" json:"alias"`
+	Alias     string    `gorm:"size:191;uniqueIndex;not null" json:"alias"`
 	Target    string    `gorm:"not null" json:"target"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
 type DownloadLink struct {
 	ID           uint       `gorm:"primarykey" json:"id"`
-	Token        string     `gorm:"uniqueIndex;not null" json:"token"`
+	Token        string     `gorm:"size:191;uniqueIndex;not null" json:"token"`
 	Label        string     `json:"label"`
 	Platform     string     `gorm:"not null" json:"platform"`       // linux-amd64, linux-arm64, darwin-amd64, darwin-arm64, windows-amd64
 	MaxDownloads int        `gorm:"default:1" json:"max_downloads"` // 0 = unlimited
@@ -152,7 +152,7 @@ type UserBinaryDownload struct {
 	UserID       uint      `gorm:"index" json:"user_id"`
 	User         *User     `gorm:"foreignKey:UserID" json:"user,omitempty"`
 	Platform     string    `json:"platform"`
-	BinaryKey    string    `gorm:"uniqueIndex;not null" json:"binary_key"`
+	BinaryKey    string    `gorm:"size:191;uniqueIndex;not null" json:"binary_key"`
 	DownloadedAt time.Time `json:"downloaded_at"`
 }
 
@@ -163,8 +163,8 @@ type ConversationLog struct {
 	User         *User     `gorm:"foreignKey:UserID" json:"user,omitempty"`
 	UsageLogID   *uint     `gorm:"index" json:"usage_log_id,omitempty"`
 	Model        string    `json:"model"`
-	MessagesJSON string    `gorm:"type:text" json:"-"`
-	ResponseText string    `gorm:"type:text" json:"-"`
+	MessagesJSON string    `json:"-"`
+	ResponseText string    `json:"-"`
 	InputTokens  int       `json:"input_tokens"`
 	OutputTokens int       `json:"output_tokens"`
 	CreatedAt    time.Time `gorm:"index" json:"created_at"`
@@ -197,7 +197,7 @@ type InvitePool struct {
 // SetupToken is a temporary link that lets a user view their own onboarding info.
 type SetupToken struct {
 	ID        uint      `gorm:"primarykey" json:"id"`
-	Token     string    `gorm:"uniqueIndex;not null" json:"token"`
+	Token     string    `gorm:"size:191;uniqueIndex;not null" json:"token"`
 	UserID    uint      `gorm:"not null;index" json:"user_id"`
 	User      *User     `gorm:"foreignKey:UserID" json:"user,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
@@ -206,7 +206,7 @@ type SetupToken struct {
 
 type Team struct {
 	ID                uint      `gorm:"primarykey" json:"id"`
-	Name              string    `gorm:"uniqueIndex;not null" json:"name"`
+	Name              string    `gorm:"size:191;uniqueIndex;not null" json:"name"`
 	MonthlyBudgetUSD  float64   `gorm:"default:0" json:"monthly_budget_usd"`
 	MonthlyTokenQuota int       `gorm:"default:0" json:"monthly_token_quota"`
 	CreatedAt         time.Time `json:"created_at"`
@@ -214,7 +214,7 @@ type Team struct {
 
 type MCPServer struct {
 	ID        uint      `gorm:"primarykey" json:"id"`
-	Name      string    `gorm:"uniqueIndex;not null" json:"name"`
+	Name      string    `gorm:"size:191;uniqueIndex;not null" json:"name"`
 	Type      string    `gorm:"default:'command'" json:"type"` // "command" or "http"
 	Command   string    `json:"command"`                       // for command type
 	Args      string    `json:"args"`                          // JSON array, for command type
@@ -239,14 +239,14 @@ type AccountQuota struct {
 	ExtraEnabled      bool      `json:"extra_enabled"`
 	ExtraLimit        *float64  `json:"extra_limit,omitempty"`
 	ExtraUsed         *float64  `json:"extra_used,omitempty"`
-	RawJSON           string    `gorm:"type:text" json:"-"`
+	RawJSON           string    `json:"-"`
 	Error             string    `json:"error,omitempty"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // Setting stores runtime-editable configuration (DB-backed, no restart needed).
 type Setting struct {
-	Key       string    `gorm:"primarykey" json:"key"`
+	Key       string    `gorm:"size:191;primarykey" json:"key"`
 	Value     string    `gorm:"not null" json:"value"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

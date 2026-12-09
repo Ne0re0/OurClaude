@@ -42,7 +42,7 @@ func trimConversationLogs(db *gorm.DB, maxMB int, recount bool) error {
 		return nil
 	}
 	length := "length(CAST(messages_json AS BLOB)) + length(CAST(response_text AS BLOB))"
-	if db.Dialector.Name() == "postgres" {
+	if db.Dialector.Name() == "postgres" || db.Dialector.Name() == "mysql" {
 		length = "octet_length(messages_json) + octet_length(response_text)"
 	}
 	total, known := conversationSizes[db]

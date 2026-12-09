@@ -17,7 +17,7 @@ func main() {
 	log.Printf("OurClaude starting...")
 	log.Printf("  App     → http://0.0.0.0:%s", cfg.WebPort)
 	log.Printf("  Proxy   → http://0.0.0.0:%s/proxy", cfg.WebPort)
-	log.Printf("  DB      → %s (%s)", cfg.DBPath, cfg.DBType)
+	log.Printf("  DB      → %s", cfg.DBType)
 
 	// Warn only: refusing to start could push operators to rotate JWT_SECRET, which
 	// would make data encrypted under the fallback key unreadable.
@@ -28,7 +28,7 @@ func main() {
 		log.Printf("WARNING: ENCRYPTION_KEY is unset, so stored account credentials are encrypted with JWT_SECRET; one leaked secret exposes both.")
 	}
 
-	db, err := database.New(cfg.DBType, cfg.DBPath, cfg.PostgresDSN)
+	db, err := database.New(cfg.DBType, cfg.DBPath, cfg.DatabaseDSN())
 	if err != nil {
 		log.Fatalf("failed to open database: %v", err)
 	}

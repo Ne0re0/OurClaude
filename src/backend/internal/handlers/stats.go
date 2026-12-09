@@ -16,14 +16,14 @@ import (
 
 // modelPricing maps model name substrings to [inputPerMTok, outputPerMTok] in USD.
 var modelPricing = map[string][2]float64{
-	"claude-opus-4":          {15.0, 75.0},
-	"claude-sonnet-4":        {3.0, 15.0},
-	"claude-haiku-4":         {0.80, 4.0},
-	"claude-3-5-sonnet":      {3.0, 15.0},
-	"claude-3-5-haiku":       {0.80, 4.0},
-	"claude-3-opus":          {15.0, 75.0},
-	"claude-3-sonnet":        {3.0, 15.0},
-	"claude-3-haiku":         {0.25, 1.25},
+	"claude-opus-4":     {15.0, 75.0},
+	"claude-sonnet-4":   {3.0, 15.0},
+	"claude-haiku-4":    {0.80, 4.0},
+	"claude-3-5-sonnet": {3.0, 15.0},
+	"claude-3-5-haiku":  {0.80, 4.0},
+	"claude-3-opus":     {15.0, 75.0},
+	"claude-3-sonnet":   {3.0, 15.0},
+	"claude-3-haiku":    {0.25, 1.25},
 }
 
 func EstimateCost(model string, inputTokens, outputTokens int64) float64 {
@@ -90,18 +90,18 @@ func (h *StatsHandler) Overview(w http.ResponseWriter, r *http.Request) {
 	dailyBurn := weekCost / 7
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"total_requests":       totalRequests,
-		"total_input":          totalInput,
-		"total_output":         totalOutput,
-		"total_cache_read":     totalCacheRead,
-		"total_cache_write":    totalCacheWrite,
-		"cache_read_tokens":    totalCacheRead,
-		"cache_write_tokens":   totalCacheWrite,
-		"estimated_cost":       estimateCostFromDB(h.db),
-		"active_users":         activeUsers,
-		"total_users":          totalUsers,
-		"account_statuses":     accountStatuses,
-		"daily_burn_rate_usd":  dailyBurn,
+		"total_requests":        totalRequests,
+		"total_input":           totalInput,
+		"total_output":          totalOutput,
+		"total_cache_read":      totalCacheRead,
+		"total_cache_write":     totalCacheWrite,
+		"cache_read_tokens":     totalCacheRead,
+		"cache_write_tokens":    totalCacheWrite,
+		"estimated_cost":        estimateCostFromDB(h.db),
+		"active_users":          activeUsers,
+		"total_users":           totalUsers,
+		"account_statuses":      accountStatuses,
+		"daily_burn_rate_usd":   dailyBurn,
 		"projected_monthly_usd": dailyBurn * 30,
 	})
 }
@@ -459,18 +459,29 @@ func (h *StatsHandler) Heatmap(w http.ResponseWriter, r *http.Request) {
 	since := time.Now().AddDate(0, 0, -days)
 
 	type point struct {
-		DayOfWeek  int   `json:"day_of_week"`  // 0=Sun .. 6=Sat
-		HourOfDay  int   `json:"hour_of_day"`
-		Count      int64 `json:"count"`
+		DayOfWeek int   `json:"day_of_week"` // 0=Sun .. 6=Sat
+		HourOfDay int   `json:"hour_of_day"`
+		Count     int64 `json:"count"`
 	}
 	var points []point
 	h.db.Model(&database.UsageLog{}).
 		Where("created_at >= ?", since).
-		Select("CAST(strftime('%w', created_at) AS INTEGER) as day_of_week, CAST(strftime('%H', created_at) AS INTEGER) as hour_of_day, COUNT(*) as count").
+		Select(heatmapTimeSelect(h.db.Dialector.Name())).
 		Group("day_of_week, hour_of_day").
 		Scan(&points)
 
 	writeJSON(w, http.StatusOK, points)
+}
+
+func heatmapTimeSelect(dialect string) string {
+	switch dialect {
+	case "mysql":
+		return "DAYOFWEEK(created_at) - 1 as day_of_week, HOUR(created_at) as hour_of_day, COUNT(*) as count"
+	case "postgres":
+		return "CAST(EXTRACT(DOW FROM created_at) AS INTEGER) as day_of_week, CAST(EXTRACT(HOUR FROM created_at) AS INTEGER) as hour_of_day, COUNT(*) as count"
+	default:
+		return "CAST(strftime('%w', created_at) AS INTEGER) as day_of_week, CAST(strftime('%H', created_at) AS INTEGER) as hour_of_day, COUNT(*) as count"
+	}
 }
 
 // GET /api/admin/stats/sessions?hours=168 — session analytics per user (30-min gap threshold)
@@ -545,14 +556,14 @@ func (h *StatsHandler) Sessions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	type result struct {
-		UserID                  uint    `json:"user_id"`
-		UserName                string  `json:"user_name"`
-		SessionCount            int     `json:"session_count"`
-		TotalRequests           int     `json:"total_requests"`
-		AvgSessionDurationMin   float64 `json:"avg_session_duration_min"`
-		AvgMessagesPerSession   float64 `json:"avg_messages_per_session"`
-		TotalInputTokens        int     `json:"total_input_tokens"`
-		TotalOutputTokens       int     `json:"total_output_tokens"`
+		UserID                uint    `json:"user_id"`
+		UserName              string  `json:"user_name"`
+		SessionCount          int     `json:"session_count"`
+		TotalRequests         int     `json:"total_requests"`
+		AvgSessionDurationMin float64 `json:"avg_session_duration_min"`
+		AvgMessagesPerSession float64 `json:"avg_messages_per_session"`
+		TotalInputTokens      int     `json:"total_input_tokens"`
+		TotalOutputTokens     int     `json:"total_output_tokens"`
 	}
 
 	var results []result
