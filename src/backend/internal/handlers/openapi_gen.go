@@ -58,6 +58,7 @@ var routeDescriptions = map[string]string{
 	"DELETE /api/admin/teams/{id}":                  "Delete a team",
 	"POST /api/admin/teams/{id}/members":            "Add users to a team",
 	"DELETE /api/admin/teams/{id}/members/{userId}": "Remove a user from a team",
+	"GET /api/admin/teams/{id}/weekly-share":        "Weekly quota share used by a team and its members",
 	// Accounts
 	"GET /api/admin/accounts":                      "List all Claude accounts",
 	"POST /api/admin/accounts":                     "Add OAuth account or API key",

@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"time"
 
 	"claude-proxy/internal/database"
+	"claude-proxy/internal/proxy"
+	"claude-proxy/internal/weeklyshare"
 
 	"github.com/go-chi/chi/v5"
 
@@ -60,6 +63,8 @@ func (h *TeamsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		MonthlyTokenQuota int     `json:"monthly_token_quota"`
 		AllowedModels     string  `json:"allowed_models"`
 		BlockedModels     string  `json:"blocked_models"`
+		WeeklySharePct    int     `json:"weekly_share_pct"`
+		WeeklyShareSplit  bool    `json:"weekly_share_split"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, errResp("invalid request body"))
@@ -69,7 +74,12 @@ func (h *TeamsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errResp("name is required"))
 		return
 	}
+	if req.WeeklySharePct < 0 || req.WeeklySharePct > 100 {
+		writeJSON(w, http.StatusBadRequest, errResp("weekly_share_pct must be between 0 and 100"))
+		return
+	}
 	team := database.Team{
+		WeeklySharePct: req.WeeklySharePct, WeeklyShareSplit: req.WeeklyShareSplit,
 		Name: req.Name, MonthlyBudgetUSD: req.MonthlyBudgetUSD, MonthlyTokenQuota: req.MonthlyTokenQuota,
 		AllowedModels: normalizeModelList(req.AllowedModels), BlockedModels: normalizeModelList(req.BlockedModels),
 	}
@@ -93,6 +103,8 @@ func (h *TeamsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		MonthlyTokenQuota *int     `json:"monthly_token_quota"`
 		AllowedModels     *string  `json:"allowed_models"`
 		BlockedModels     *string  `json:"blocked_models"`
+		WeeklySharePct    *int     `json:"weekly_share_pct"`
+		WeeklyShareSplit  *bool    `json:"weekly_share_split"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, errResp("invalid request body"))
@@ -113,6 +125,16 @@ func (h *TeamsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.BlockedModels != nil {
 		updates["blocked_models"] = normalizeModelList(*req.BlockedModels)
+	}
+	if req.WeeklySharePct != nil {
+		if *req.WeeklySharePct < 0 || *req.WeeklySharePct > 100 {
+			writeJSON(w, http.StatusBadRequest, errResp("weekly_share_pct must be between 0 and 100"))
+			return
+		}
+		updates["weekly_share_pct"] = *req.WeeklySharePct
+	}
+	if req.WeeklyShareSplit != nil {
+		updates["weekly_share_split"] = *req.WeeklyShareSplit
 	}
 	if len(updates) > 0 {
 		if err := h.db.Model(&database.Team{}).Where("id = ?", id).Updates(updates).Error; err != nil {
@@ -248,4 +270,79 @@ func uniqueIDs(ids []uint) map[uint]struct{} {
 		set[id] = struct{}{}
 	}
 	return set
+}
+
+// WeeklyShare reports how much of each Claude account's weekly quota the team
+// and each of its members have used, against the team's cap.
+func (h *TeamsHandler) WeeklyShare(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errResp("invalid id"))
+		return
+	}
+	var team database.Team
+	if err := h.db.First(&team, id).Error; err != nil {
+		writeJSON(w, http.StatusNotFound, errResp("team not found"))
+		return
+	}
+	var members []database.User
+	h.db.Joins("JOIN user_teams ON user_teams.user_id = users.id").
+		Where("user_teams.team_id = ?", team.ID).Select("users.id", "users.name").Order("users.id").Find(&members)
+	memberIDs := make([]uint, 0, len(members))
+	for _, m := range members {
+		memberIDs = append(memberIDs, m.ID)
+	}
+
+	// The accounts any member can be routed to.
+	var poolIDs []uint
+	if len(memberIDs) > 0 {
+		h.db.Table("user_pools").Where("user_id IN ?", memberIDs).Distinct().Pluck("pool_id", &poolIDs)
+	}
+	accountIDs, err := weeklyshare.AccountIDsInPools(h.db, poolIDs)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errResp("failed to list accounts"))
+		return
+	}
+	now := time.Now()
+	teamShares, err := weeklyshare.ForUsers(h.db, memberIDs, accountIDs, proxy.EstimateCostRow, now)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errResp("failed to compute shares"))
+		return
+	}
+
+	type memberShare struct {
+		UserID  uint    `json:"user_id"`
+		Name    string  `json:"name"`
+		UsedPct float64 `json:"used_pct"`
+	}
+	type accountShare struct {
+		weeklyshare.AccountShare
+		Members []memberShare `json:"members"`
+	}
+	accounts := make([]accountShare, len(teamShares))
+	for i, s := range teamShares {
+		accounts[i] = accountShare{AccountShare: s, Members: []memberShare{}}
+	}
+	for _, m := range members {
+		own, err := weeklyshare.ForUsers(h.db, []uint{m.ID}, accountIDs, proxy.EstimateCostRow, now)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, errResp("failed to compute shares"))
+			return
+		}
+		for i, s := range own {
+			accounts[i].Members = append(accounts[i].Members, memberShare{UserID: m.ID, Name: m.Name, UsedPct: s.UsedPct})
+		}
+	}
+
+	memberLimit := float64(team.WeeklySharePct)
+	if team.WeeklyShareSplit && len(members) > 0 {
+		memberLimit = float64(team.WeeklySharePct) / float64(len(members))
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"weekly_share_pct":   team.WeeklySharePct,
+		"weekly_share_split": team.WeeklyShareSplit,
+		"member_count":       len(members),
+		"member_limit_pct":   memberLimit, // per member when split, otherwise the shared cap
+		"accounts":           accounts,
+	})
 }

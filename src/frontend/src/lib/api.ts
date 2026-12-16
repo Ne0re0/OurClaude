@@ -233,10 +233,11 @@ export const sessionsApi = {
 // Teams
 export const teamsApi = {
   list:   () => get<Team[]>('/admin/teams'),
-  create: (body: { name: string; monthly_budget_usd?: number; monthly_token_quota?: number; allowed_models?: string; blocked_models?: string }) =>
+  create: (body: { name: string; monthly_budget_usd?: number; monthly_token_quota?: number; allowed_models?: string; blocked_models?: string; weekly_share_pct?: number; weekly_share_split?: boolean }) =>
             post<Team>('/admin/teams', body),
-  update: (id: number, body: Partial<{ name: string; monthly_budget_usd: number; monthly_token_quota: number; allowed_models: string; blocked_models: string }>) =>
+  update: (id: number, body: Partial<{ name: string; monthly_budget_usd: number; monthly_token_quota: number; allowed_models: string; blocked_models: string; weekly_share_pct: number; weekly_share_split: boolean }>) =>
             put<Team>(`/admin/teams/${id}`, body),
+  weeklyShare:  (id: number) => get<TeamWeeklyShare>(`/admin/teams/${id}/weekly-share`),
   delete: (id: number) => del(`/admin/teams/${id}`),
   addMembers:   (id: number, userIds: number[]) => post<Team>(`/admin/teams/${id}/members`, { user_ids: userIds }),
   removeMember: (id: number, userId: number) => del<Team>(`/admin/teams/${id}/members/${userId}`),
@@ -355,6 +356,27 @@ export interface UserStats {
   accounts: Account[]
   weekly_share_pct: number
   weekly_share: WeeklyShare[]
+  team_shares: TeamShareRule[]
+}
+
+// A weekly cap the user inherits from a team, with the standing counted against it
+// (the user's own usage when the team's share is split, the whole team's otherwise).
+export interface TeamShareRule {
+  team_id: number
+  team_name: string
+  limit_pct: number        // the cap that applies to what is counted
+  team_limit_pct: number
+  split?: boolean
+  members?: number
+  shares: WeeklyShare[]
+}
+
+export interface TeamWeeklyShare {
+  weekly_share_pct: number
+  weekly_share_split: boolean
+  member_count: number
+  member_limit_pct: number  // per member when split, otherwise the shared cap
+  accounts: (WeeklyShare & { members: { user_id: number; name: string; used_pct: number }[] })[]
 }
 
 // One user's standing on one Claude account for its current weekly window.
@@ -571,6 +593,8 @@ export interface Team {
   monthly_token_quota: number
   allowed_models: string
   blocked_models: string
+  weekly_share_pct: number
+  weekly_share_split: boolean
   member_count: number
   created_at: string
 }

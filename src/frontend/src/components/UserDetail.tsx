@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { usersApi, User, UserStats, Account, WeeklyShare } from '../lib/api'
+import { usersApi, User, UserStats, Account, WeeklyShare, TeamShareRule } from '../lib/api'
 import { ArrowLeft, Copy, Check, Trash2, Power, RotateCcw, Clock, Gauge } from 'lucide-react'
 import { useToast } from './ToastProvider'
 import { copyToClipboard } from '../lib/clipboard'
 import { ModelChips } from './ModelRules'
+import { AccountShareRows, fmtPct } from './WeeklyShareBars'
 
 function fmt(n: number) {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
@@ -30,12 +31,6 @@ function CopyToken({ token }: { token: string }) {
       </button>
     </div>
   )
-}
-
-function resetsIn(iso?: string) {
-  if (!iso) return ''
-  const hours = Math.max(0, (new Date(iso).getTime() - Date.now()) / 3_600_000)
-  return hours >= 48 ? `resets in ${Math.round(hours / 24)} days` : `resets in ${Math.max(1, Math.round(hours))} h`
 }
 
 // WeeklyShareCard shows how much of each account's week the user has taken and
@@ -85,38 +80,28 @@ function WeeklyShareCard({ userId, limit, shares }: { userId: number; limit: num
           </button>
         </div>
       </div>
-      {shares.length === 0 ? (
-        <p className="text-sm text-gray-400 dark:text-gray-500">No Claude account in this user's pools.</p>
-      ) : (
-        <div className="space-y-3">
-          {shares.map(s => {
-            const reached = limit > 0 && s.known && s.used_pct >= limit
-            const scale = limit > 0 ? limit : 100
-            const width = Math.min(100, (s.used_pct / scale) * 100)
-            return (
-              <div key={s.account_id}>
-                <div className="flex items-baseline justify-between gap-3 text-sm">
-                  <span className="font-medium text-gray-900 dark:text-white">{s.account_name}</span>
-                  <span className="text-xs text-gray-500 dark:text-gray-400 text-right">
-                    {!s.known
-                      ? 'no quota reading yet — not limited'
-                      : <>
-                          <span className={reached ? 'font-semibold text-red-600 dark:text-red-400' : 'font-semibold text-gray-700 dark:text-gray-200'}>{s.used_pct.toFixed(1)}%</span>
-                          {limit > 0 && <> of {limit}%</>}
-                          {reached && <> — limit reached</>}
-                          <> &middot; account at {s.weekly_pct}% &middot; {resetsIn(s.resets_at)}</>
-                        </>}
-                  </span>
-                </div>
-                <div className="mt-1.5 h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden" role="progressbar" aria-valuenow={Math.round(s.used_pct)} aria-valuemin={0} aria-valuemax={scale} aria-label={`${s.account_name} weekly share`}>
-                  <div className={`h-full rounded-full ${reached ? 'bg-red-500' : 'bg-brand-500'}`} style={{ width: `${s.known ? width : 0}%` }} />
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
+      <AccountShareRows shares={shares} limit={limit} empty="No Claude account in this user's pools." />
       <p className="text-xs text-gray-400 dark:text-gray-500">Estimated: each account's weekly usage is split between users by the cost of what they sent through it. Usage made on an account outside this proxy is spread the same way.</p>
+    </div>
+  )
+}
+
+// TeamShareCard shows a weekly cap inherited from one of the user's teams.
+function TeamShareCard({ rule }: { rule: TeamShareRule }) {
+  return (
+    <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 space-y-4">
+      <div>
+        <h2 className="font-semibold text-gray-900 dark:text-white text-sm flex items-center gap-2">
+          <Gauge className="w-4 h-4 text-gray-500 dark:text-gray-400" />
+          Weekly share from team <Link to={'/teams/' + rule.team_id} className="text-brand-500 hover:underline">{rule.team_name}</Link>
+        </h2>
+        <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+          {rule.split
+            ? `The team's ${rule.team_limit_pct}% is split equally between its ${rule.members} members: ${fmtPct(rule.limit_pct)}% of each account's week for this user.`
+            : `The team's ${rule.team_limit_pct}% of each account's week is shared by its ${rule.members} members; the bars show the whole team's usage.`}
+        </p>
+      </div>
+      <AccountShareRows shares={rule.shares} limit={rule.limit_pct} empty="No Claude account in this user's pools." />
     </div>
   )
 }
@@ -273,6 +258,7 @@ export default function UserDetail() {
       )}
 
       {stats && <WeeklyShareCard key={stats.weekly_share_pct} userId={userId} limit={stats.weekly_share_pct ?? 0} shares={stats.weekly_share ?? []} />}
+      {stats && (stats.team_shares ?? []).map(rule => <TeamShareCard key={rule.team_id} rule={rule} />)}
 
       {/* Info section */}
       <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 space-y-5">

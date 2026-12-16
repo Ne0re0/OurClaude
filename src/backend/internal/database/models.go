@@ -218,8 +218,10 @@ type Team struct {
 	Name              string    `gorm:"size:191;uniqueIndex;not null" json:"name"`
 	MonthlyBudgetUSD  float64   `gorm:"default:0" json:"monthly_budget_usd"`
 	MonthlyTokenQuota int       `gorm:"default:0" json:"monthly_token_quota"`
-	AllowedModels     string    `json:"allowed_models"` // comma-separated, empty = all; '*' wildcard
-	BlockedModels     string    `json:"blocked_models"` // comma-separated, always denied; '*' wildcard
+	AllowedModels     string    `json:"allowed_models"`                          // comma-separated, empty = all; '*' wildcard
+	BlockedModels     string    `json:"blocked_models"`                          // comma-separated, always denied; '*' wildcard
+	WeeklySharePct    int       `gorm:"default:0" json:"weekly_share_pct"`       // max % of each account's weekly quota for the team, 0 = unlimited
+	WeeklyShareSplit  bool      `gorm:"default:false" json:"weekly_share_split"` // true: the team's share is divided equally between its members
 	CreatedAt         time.Time `json:"created_at"`
 	MemberCount       int64     `gorm:"-" json:"member_count"`
 }

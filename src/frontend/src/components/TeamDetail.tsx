@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { teamsApi, usersApi, Team, User } from '../lib/api'
-import { ArrowLeft, Users, Pencil, Trash2, DollarSign, Hash, ShieldBan, UserPlus, UserMinus } from 'lucide-react'
+import { teamsApi, usersApi, Team, User, TeamWeeklyShare } from '../lib/api'
+import { ArrowLeft, Users, Pencil, Trash2, DollarSign, Hash, ShieldBan, UserPlus, UserMinus, Gauge } from 'lucide-react'
 import { useToast } from './ToastProvider'
 import { ModelRulesFields, ModelChips, MODEL_PRESETS, hasPattern, togglePattern, parseModels } from './ModelRules'
+import { ShareBar, fmtPct, resetsIn } from './WeeklyShareBars'
 
 function fmtTokens(n: number) {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
@@ -81,6 +82,123 @@ function TeamModal({ team, onClose }: { team: Team; onClose: () => void }) {
   )
 }
 
+// WeeklyShareCard sets the team's cap on each account's weekly quota and shows
+// where the team and its members stand against it.
+function WeeklyShareCard({ team }: { team: Team }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const [pct, setPct] = useState(String(team.weekly_share_pct ?? 0))
+  const [split, setSplit] = useState(team.weekly_share_split ?? false)
+  const next = Number(pct)
+  const valid = pct !== '' && Number.isInteger(next) && next >= 0 && next <= 100
+  const dirty = next !== (team.weekly_share_pct ?? 0) || split !== (team.weekly_share_split ?? false)
+
+  const { data: report } = useQuery<TeamWeeklyShare>({
+    queryKey: ['team-share', team.id],
+    queryFn: () => teamsApi.weeklyShare(team.id),
+  })
+
+  const save = useMutation({
+    mutationFn: () => teamsApi.update(team.id, { weekly_share_pct: next, weekly_share_split: split }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['teams'] })
+      qc.invalidateQueries({ queryKey: ['team-share', team.id] })
+      toast(next > 0 ? `Weekly share set to ${next}%${split ? ', split equally' : ''}` : 'Weekly share limit removed', true)
+    },
+    onError: (e: Error) => toast(e.message, false),
+  })
+
+  const members = report?.member_count ?? team.member_count
+  const limit = team.weekly_share_pct ?? 0
+  const isSplit = team.weekly_share_split ?? false
+  const perMember = isSplit && members > 0 ? limit / members : limit
+
+  return (
+    <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 space-y-4">
+      <div className="flex items-start justify-between flex-wrap gap-4">
+        <div className="max-w-xl">
+          <h2 className="font-semibold text-gray-900 dark:text-white text-sm flex items-center gap-2"><Gauge className="w-4 h-4 text-gray-500 dark:text-gray-400" />Weekly share per account</h2>
+          <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+            {limit === 0
+              ? "No limit. Set a percentage to cap the team's part of each Claude account's weekly quota."
+              : isSplit
+                ? members > 0
+                  ? `Split equally: each of the ${members} members may take ${fmtPct(perMember)}% of each account's week, counted on their own usage. It shrinks as members join.`
+                  : 'Split equally between members once the team has some.'
+                : `One shared pot: the team's members together may take ${limit}% of each account's week.`}
+          </p>
+        </div>
+        <div className="flex flex-col items-end gap-2">
+          <div className="flex items-center gap-2">
+            <label htmlFor="team-weekly-share" className="text-xs text-gray-500 dark:text-gray-400">Team limit</label>
+            <input
+              id="team-weekly-share" type="number" min="0" max="100" step="1"
+              className="w-20 px-2 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm dark:bg-gray-700 dark:text-white"
+              value={pct} onChange={e => setPct(e.target.value)}
+            />
+            <span className="text-sm text-gray-500 dark:text-gray-400">%</span>
+            <button
+              onClick={() => save.mutate()} disabled={!valid || !dirty || save.isPending}
+              className="px-3 py-1.5 bg-brand-500 text-white rounded-lg text-sm hover:bg-brand-600 disabled:opacity-50"
+            >
+              Save
+            </button>
+          </div>
+          <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
+            <input type="checkbox" checked={split} onChange={e => setSplit(e.target.checked)} className="w-4 h-4 text-brand-500 rounded" />
+            Split equally between users of the team
+          </label>
+        </div>
+      </div>
+
+      {!report ? null : report.accounts.length === 0 ? (
+        <p className="text-sm text-gray-400 dark:text-gray-500">No Claude account in the members' pools.</p>
+      ) : (
+        <div className="space-y-4">
+          {report.accounts.map(a => (
+            <div key={a.account_id}>
+              <div className="flex items-baseline justify-between gap-3 text-sm">
+                <span className="font-medium text-gray-900 dark:text-white">{a.account_name}</span>
+                <span className="text-xs text-gray-500 dark:text-gray-400 text-right">
+                  {!a.known ? 'no quota reading yet — not limited' : <>team {fmtPct(a.used_pct)}% &middot; account at {a.weekly_pct}% &middot; {resetsIn(a.resets_at)}</>}
+                </span>
+              </div>
+              {isSplit ? (
+                <div className="mt-2 space-y-2">
+                  {a.members.length === 0
+                    ? <p className="text-xs text-gray-400">No members.</p>
+                    : a.members.map(m => {
+                        const reached = a.known && perMember > 0 && m.used_pct >= perMember
+                        return (
+                          <div key={m.user_id} className="grid grid-cols-[7rem_1fr_9rem] items-center gap-3 text-xs">
+                            <span className="truncate text-gray-700 dark:text-gray-300">{m.name}</span>
+                            <ShareBar used={a.known ? m.used_pct : 0} limit={perMember} label={`${m.name} on ${a.account_name}`} />
+                            <span className={reached ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-gray-500 dark:text-gray-400'}>
+                              {fmtPct(m.used_pct)}%{perMember > 0 && <> of {fmtPct(perMember)}%</>}{reached && ' — reached'}
+                            </span>
+                          </div>
+                        )
+                      })}
+                </div>
+              ) : (
+                <>
+                  <div className="mt-1.5"><ShareBar used={a.known ? a.used_pct : 0} limit={limit} label={`${team.name} on ${a.account_name}`} /></div>
+                  {a.members.length > 0 && (
+                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1.5">
+                      {a.members.map(m => `${m.name} ${fmtPct(m.used_pct)}%`).join(' · ')}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="text-xs text-gray-400 dark:text-gray-500">Estimated: each account's weekly usage is attributed to users by the cost of what they sent through it. Usage made on an account outside this proxy is spread the same way. A user's own limit and other teams' limits also apply; the tightest decides.</p>
+    </div>
+  )
+}
+
 function ConfirmModal({ title, message, confirmLabel, onConfirm, onCancel, danger }: {
   title: string; message: string; confirmLabel?: string
   onConfirm: () => void; onCancel: () => void; danger?: boolean
@@ -131,6 +249,7 @@ export default function TeamDetail() {
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['teams'] })
     qc.invalidateQueries({ queryKey: ['users'] })
+    qc.invalidateQueries({ queryKey: ['team-share', teamId] })
   }
 
   const blockMutation = useMutation({
@@ -233,6 +352,8 @@ export default function TeamDetail() {
           </p>
         </div>
       </div>
+
+      <WeeklyShareCard key={`${team.weekly_share_pct}-${team.weekly_share_split}`} team={team} />
 
       {/* Model access */}
       <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 space-y-4">

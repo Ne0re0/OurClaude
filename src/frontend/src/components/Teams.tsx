@@ -12,6 +12,8 @@ function TeamModal({ team, onClose }: { team?: Team; onClose: () => void }) {
   const [quota, setQuota] = useState(team ? String(team.monthly_token_quota) : '')
   const [allowed, setAllowed] = useState(team?.allowed_models ?? '')
   const [blocked, setBlocked] = useState(team?.blocked_models ?? '')
+  const [sharePct, setSharePct] = useState(team ? String(team.weekly_share_pct ?? 0) : '')
+  const [split, setSplit] = useState(team?.weekly_share_split ?? false)
   const [error, setError] = useState('')
   const qc = useQueryClient()
 
@@ -23,6 +25,8 @@ function TeamModal({ team, onClose }: { team?: Team; onClose: () => void }) {
         ...(quota ? { monthly_token_quota: Number(quota) } : {}),
         allowed_models: allowed,
         blocked_models: blocked,
+        weekly_share_pct: Number(sharePct || 0),
+        weekly_share_split: split,
       }
       return team ? teamsApi.update(team.id, body) : teamsApi.create(body)
     },
@@ -57,6 +61,18 @@ function TeamModal({ team, onClose }: { team?: Team; onClose: () => void }) {
                 value={quota} onChange={e => setQuota(e.target.value)} placeholder="0 = unlimited"
               />
             </div>
+          </div>
+          <div>
+            <label htmlFor="team-share-pct" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Weekly share % of each account (0 = unlimited)</label>
+            <input id="team-share-pct" type="number" min="0" max="100" step="1"
+              className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm dark:bg-gray-700 dark:text-white dark:placeholder-gray-400"
+              value={sharePct} onChange={e => setSharePct(e.target.value)} placeholder="0 = unlimited"
+            />
+            <label className="flex items-center gap-2 mt-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
+              <input type="checkbox" checked={split} onChange={e => setSplit(e.target.checked)} className="w-4 h-4 text-brand-500 rounded" />
+              Split equally between users of the team
+            </label>
+            <p className="text-xs text-gray-400 mt-1">Off: the whole team shares one pot. On: each member gets an equal part and is capped on their own usage.</p>
           </div>
           <ModelRulesFields allowed={allowed} blocked={blocked} onAllowed={setAllowed} onBlocked={setBlocked} />
           {error && <p className="text-sm text-red-600">{error}</p>}
@@ -121,6 +137,7 @@ export default function Teams() {
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Name</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Members</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Model rules</th>
+                <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Weekly share</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Monthly Budget</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Monthly Token Quota</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Created</th>
@@ -141,6 +158,13 @@ export default function Teams() {
                         {parseModels(t.blocked_models).length > 0 && <span className="text-red-600 dark:text-red-400">no {parseModels(t.blocked_models).join(', ')}</span>}
                       </span>
                     )}
+                  </td>
+                  <td className="px-6 py-3 text-xs text-gray-500 dark:text-gray-400">
+                    {t.weekly_share_pct > 0
+                      ? (t.weekly_share_split && t.member_count > 0
+                          ? `${t.weekly_share_pct}% · ${Math.round((t.weekly_share_pct / t.member_count) * 10) / 10}% each`
+                          : `${t.weekly_share_pct}% · shared`)
+                      : '—'}
                   </td>
                   <td className="px-6 py-3 text-gray-500 dark:text-gray-400">
                     {t.monthly_budget_usd > 0 ? `$${t.monthly_budget_usd.toFixed(2)}` : 'Unlimited'}

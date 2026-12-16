@@ -168,3 +168,110 @@ func TestAccountIDsInPools(t *testing.T) {
 		t.Fatalf("no pools: got %v", ids)
 	}
 }
+
+func TestForUsersSumsAGroup(t *testing.T) {
+	db := newDB(t)
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	resets := now.Add(3 * 24 * time.Hour)
+	seed(t, db, account(1),
+		&database.AccountQuota{AccountID: 1, SevenDayPct: 50, SevenDayResets: resets.Format(time.RFC3339)},
+		usage(1, 1, "claude-sonnet-5-5", 100, now.Add(-time.Hour)),
+		usage(2, 1, "claude-sonnet-5-5", 300, now.Add(-time.Hour)),
+		usage(3, 1, "claude-sonnet-5-5", 600, now.Add(-time.Hour)),
+	)
+	group, err := ForUsers(db, []uint{1, 2}, []uint{1}, flatCost, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(group[0].UsedPct-20) > 1e-9 { // 400 of 1000 => 40% of the 50 points
+		t.Errorf("users 1+2: got %v points, want 20", group[0].UsedPct)
+	}
+	if empty, _ := ForUsers(db, nil, []uint{1}, flatCost, now); empty[0].UsedPct != 0 || !empty[0].Known {
+		t.Errorf("an empty group holds nothing, got %+v", empty[0])
+	}
+}
+
+func TestRulesFor(t *testing.T) {
+	db := newDB(t)
+	for _, team := range []database.Team{
+		{ID: 1, Name: "shared", WeeklySharePct: 30},
+		{ID: 2, Name: "split", WeeklySharePct: 20, WeeklyShareSplit: true},
+		{ID: 3, Name: "no-limit"},
+	} {
+		seed(t, db, &team)
+	}
+	for _, u := range []database.User{
+		{ID: 1, Name: "a", APIToken: "t1", WeeklySharePct: 50},
+		{ID: 2, Name: "b", APIToken: "t2"},
+		{ID: 3, Name: "c", APIToken: "t3"},
+		{ID: 4, Name: "d", APIToken: "t4"},
+	} {
+		seed(t, db, &u)
+	}
+	for _, m := range []database.UserTeam{{UserID: 1, TeamID: 1}, {UserID: 2, TeamID: 1}, {UserID: 1, TeamID: 2}, {UserID: 2, TeamID: 2}, {UserID: 3, TeamID: 2}, {UserID: 1, TeamID: 3}} {
+		seed(t, db, &m)
+	}
+	load := func(id uint) []Rule {
+		t.Helper()
+		var u database.User
+		if err := db.First(&u, id).Error; err != nil {
+			t.Fatal(err)
+		}
+		rules, err := RulesFor(db, &u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rules
+	}
+
+	// User 1 has their own cap and sits in all three teams: three rules, the
+	// team without a share adds none.
+	rules := load(1)
+	if len(rules) != 3 {
+		t.Fatalf("user 1: got %d rules, want 3: %+v", len(rules), rules)
+	}
+	if r := rules[0]; r.TeamID != 0 || r.LimitPct != 50 || len(r.Group) != 1 || r.Group[0] != 1 {
+		t.Errorf("own rule: %+v", r)
+	}
+	if r := rules[1]; r.TeamID != 1 || r.LimitPct != 30 || r.Split || len(r.Group) != 2 {
+		t.Errorf("shared team rule: want 30%% for the 2 members together, got %+v", r)
+	}
+	// Split between 3 members: 20 / 3 each, counting the user's usage alone.
+	if r := rules[2]; r.TeamID != 2 || !r.Split || math.Abs(r.LimitPct-20.0/3) > 1e-9 || r.Members != 3 || len(r.Group) != 1 || r.Group[0] != 1 {
+		t.Errorf("split team rule: want 6.67%% on the user alone, got %+v", r)
+	}
+	if rules := load(3); len(rules) != 1 || rules[0].TeamID != 2 || math.Abs(rules[0].LimitPct-20.0/3) > 1e-9 {
+		t.Errorf("user 3 only inherits the split team: %+v", rules)
+	}
+	if rules := load(4); len(rules) != 0 {
+		t.Errorf("user 4 has no limit anywhere: %+v", rules)
+	}
+
+	// The split follows the head count.
+	seed(t, db, &database.UserTeam{UserID: 4, TeamID: 2})
+	if rules := load(3); math.Abs(rules[0].LimitPct-5) > 1e-9 {
+		t.Errorf("with 4 members each gets 5%%, got %v", rules[0].LimitPct)
+	}
+	if err := db.Where("team_id = ?", 2).Delete(&database.UserTeam{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	seed(t, db, &database.UserTeam{UserID: 3, TeamID: 2})
+	if rules := load(3); rules[0].LimitPct != 20 {
+		t.Errorf("alone in a split team: the whole 20%%, got %v", rules[0].LimitPct)
+	}
+}
+
+func TestRuleDescribe(t *testing.T) {
+	for _, tc := range []struct {
+		rule Rule
+		want string
+	}{
+		{Rule{LimitPct: 20}, "your limit of 20%"},
+		{Rule{TeamID: 1, TeamName: "Meowcorp", TeamPct: 20, Split: true, Members: 3, LimitPct: 20.0 / 3}, `team "Meowcorp" allows you 6.7% each: its 20% split equally between 3 members`},
+		{Rule{TeamID: 1, TeamName: "Meowcorp", TeamPct: 30, Members: 4, LimitPct: 30}, `team "Meowcorp" limit of 30% shared by its 4 members`},
+	} {
+		if got := tc.rule.Describe(); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}

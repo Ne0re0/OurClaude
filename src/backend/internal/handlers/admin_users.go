@@ -468,11 +468,31 @@ func (h *UsersHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The caps this user inherits from their teams, with the standing that
+	// counts against each (their own usage when split, the whole team's otherwise).
+	type teamShare struct {
+		weeklyshare.Rule
+		Shares []weeklyshare.AccountShare `json:"shares"`
+	}
+	teamShares := []teamShare{}
+	if rules, err := weeklyshare.RulesFor(h.db, &user); err == nil {
+		accountIDs, _ := weeklyshare.AccountIDsInPools(h.db, poolIDs)
+		for _, rule := range rules {
+			if rule.TeamID == 0 {
+				continue
+			}
+			if computed, err := weeklyshare.ForUsers(h.db, rule.Group, accountIDs, proxy.EstimateCostRow, time.Now()); err == nil {
+				teamShares = append(teamShares, teamShare{Rule: rule, Shares: computed})
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"today":            queryPeriod(todayStart),
 		"week":             queryPeriod(weekStart),
 		"accounts":         accounts,
 		"weekly_share_pct": user.WeeklySharePct,
 		"weekly_share":     shares,
+		"team_shares":      teamShares,
 	})
 }

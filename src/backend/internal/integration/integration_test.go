@@ -1081,3 +1081,193 @@ func TestWeeklyShareLimit(t *testing.T) {
 		t.Errorf("stats for account A: got %+v, want about 24 points of 80%%", a)
 	}
 }
+
+func TestTeamWeeklyShare(t *testing.T) {
+	var mu sync.Mutex
+	served := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		served++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	t.Cleanup(upstream.Close)
+
+	dbPath := filepath.Join(t.TempDir(), "teamshare.db")
+	ts, cfg := setupServerWithUpstream(t, dbPath, upstream.URL)
+	cookies := login(t, ts)
+	db, err := database.New("sqlite", dbPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := decode[struct {
+		ID uint `json:"id"`
+	}](t, postJSON(t, ts, "/api/admin/pools", map[string]string{"name": "Pool"}, cookies), http.StatusCreated)
+	newUser := func(name string, extra map[string]interface{}) userJSON {
+		t.Helper()
+		body := map[string]interface{}{"name": name, "pool_ids": []uint{pool.ID}}
+		for k, v := range extra {
+			body[k] = v
+		}
+		return decode[userJSON](t, postJSON(t, ts, "/api/admin/users", body, cookies), http.StatusCreated)
+	}
+	heavy, light, outsider, third := newUser("heavy", nil), newUser("light", nil), newUser("outsider", nil), newUser("third", nil)
+
+	// One account at 80% of its week. Costs: heavy 300, light 100, outsider 600
+	// of 1000 => 24, 8 and 48 points.
+	enc := crypto.NewEncryptor(cfg.EncryptionKey)
+	now := time.Now()
+	token, _ := enc.Encrypt("token-A")
+	for _, row := range []any{
+		&database.ClaudeAccount{ID: 1, Name: "A", AccessToken: token, RefreshToken: token, RefreshTokenHash: "hash-A", ExpiresAt: now.Add(24 * time.Hour), AccountType: "oauth", Status: "active"},
+		&database.AccountPool{AccountID: 1, PoolID: pool.ID},
+		&database.AccountQuota{AccountID: 1, SevenDayPct: 80, SevenDayResets: now.Add(72 * time.Hour).Format(time.RFC3339), FiveHourAvailable: true},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %T: %v", row, err)
+		}
+	}
+	// Large enough that the few requests this test sends do not move the shares.
+	for user, tokens := range map[uint]int{heavy.ID: 30000, light.ID: 10000, outsider.ID: 60000} {
+		if err := db.Create(&database.UsageLog{UserID: user, AccountID: 1, Model: "claude-sonnet-5-5", InputTokens: tokens, CreatedAt: now.Add(-time.Hour)}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	team := decode[teamJSON](t, postJSON(t, ts, "/api/admin/teams", map[string]interface{}{
+		"name": "Crew", "weekly_share_pct": 20, "weekly_share_split": true,
+	}, cookies), http.StatusCreated)
+	teamPath := "/api/admin/teams/" + itoa(team.ID)
+	decode[teamJSON](t, postJSON(t, ts, teamPath+"/members", map[string][]uint{"user_ids": {heavy.ID, light.ID}}, cookies), http.StatusOK)
+
+	send := func(user userJSON) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/proxy/v1/messages", strings.NewReader(`{"model":"claude-sonnet-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("x-api-key", user.APIToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	expectOK := func(name string, user userJSON) {
+		t.Helper()
+		if code, body := send(user); code != http.StatusOK {
+			t.Errorf("%s: expected 200, got %d: %s", name, code, body)
+		}
+	}
+	expectRefused := func(name string, user userJSON, wantInMessage ...string) {
+		t.Helper()
+		code, body := send(user)
+		if code != http.StatusTooManyRequests || !strings.Contains(body, "weekly share reached") {
+			t.Errorf("%s: expected a 429 weekly-share refusal, got %d: %s", name, code, body)
+			return
+		}
+		for _, want := range wantInMessage {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: message lacks %q: %s", name, want, body)
+			}
+		}
+	}
+
+	// Split equally: 20% / 2 members = 10 points each.
+	expectRefused("heavy (24 pts) over their 10 pt half", heavy, "Crew", "10%", "split equally between 2 members")
+	expectOK("light (8 pts) under their half", light)
+	expectOK("a user outside the team", outsider)
+
+	// A third member shrinks everyone's half to 6.7 points: light (8) is now over.
+	decode[teamJSON](t, postJSON(t, ts, teamPath+"/members", map[string][]uint{"user_ids": {third.ID}}, cookies), http.StatusOK)
+	expectRefused("light once the team has 3 members", light, "6.7%", "between 3 members")
+	expectOK("third (0 pts) has their half free", third)
+
+	// Leaving gives the share back: 2 members again.
+	decode[teamJSON](t, doJSON(t, ts, http.MethodDelete, teamPath+"/members/"+itoa(third.ID), nil, cookies), http.StatusOK)
+	expectOK("light with 2 members again", light)
+
+	// One shared pot instead: the team's 32 points (24+8) are over its 20.
+	decode[teamJSON](t, doJSON(t, ts, http.MethodPut, teamPath, map[string]interface{}{"weekly_share_split": false}, cookies), http.StatusOK)
+	expectRefused("light when the pot is shared and used up", light, "shared by its 2 members", "20%")
+	expectRefused("heavy when the pot is shared and used up", heavy)
+	expectOK("a user outside the team, shared pot", outsider)
+	// Raising the pot to 40% (32 pts used) reopens it for everybody in the team.
+	decode[teamJSON](t, doJSON(t, ts, http.MethodPut, teamPath, map[string]interface{}{"weekly_share_pct": 40}, cookies), http.StatusOK)
+	expectOK("heavy with a 40% pot", heavy)
+	expectOK("light with a 40% pot", light)
+
+	// A personal cap and the team's both apply: the tighter one decides.
+	userPath := "/api/admin/users/" + itoa(light.ID)
+	decode[userJSON](t, doJSON(t, ts, http.MethodPut, userPath, map[string]interface{}{"weekly_share_pct": 5}, cookies), http.StatusOK)
+	expectRefused("light with a personal 5% under a roomy team cap", light, "your limit of 5%")
+	decode[userJSON](t, doJSON(t, ts, http.MethodPut, userPath, map[string]interface{}{"weekly_share_pct": 0}, cookies), http.StatusOK)
+
+	// No limit on the team: nobody is held back.
+	decode[teamJSON](t, doJSON(t, ts, http.MethodPut, teamPath, map[string]interface{}{"weekly_share_pct": 0}, cookies), http.StatusOK)
+	expectOK("heavy once the team has no cap", heavy)
+
+	// Validation and persistence.
+	for _, bad := range []int{-1, 101} {
+		if resp := doJSON(t, ts, http.MethodPut, teamPath, map[string]interface{}{"weekly_share_pct": bad}, cookies); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("weekly_share_pct=%d on update: expected 400, got %d", bad, resp.StatusCode)
+		}
+		if resp := postJSON(t, ts, "/api/admin/teams", map[string]interface{}{"name": "bad", "weekly_share_pct": bad}, cookies); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("weekly_share_pct=%d on create: expected 400, got %d", bad, resp.StatusCode)
+		}
+	}
+	decode[teamJSON](t, doJSON(t, ts, http.MethodPut, teamPath, map[string]interface{}{"weekly_share_pct": 20, "weekly_share_split": true}, cookies), http.StatusOK)
+	renamed := decode[struct {
+		Pct   int  `json:"weekly_share_pct"`
+		Split bool `json:"weekly_share_split"`
+	}](t, doJSON(t, ts, http.MethodPut, teamPath, map[string]interface{}{"name": "Crew 2"}, cookies), http.StatusOK)
+	if renamed.Pct != 20 || !renamed.Split {
+		t.Errorf("renaming must not touch the share: got %+v", renamed)
+	}
+
+	// The team report: totals, each member's part, the per-member cap.
+	report := decode[struct {
+		Pct         int     `json:"weekly_share_pct"`
+		Split       bool    `json:"weekly_share_split"`
+		MemberCount int     `json:"member_count"`
+		MemberLimit float64 `json:"member_limit_pct"`
+		Accounts    []struct {
+			AccountName string  `json:"account_name"`
+			Known       bool    `json:"known"`
+			UsedPct     float64 `json:"used_pct"`
+			Members     []struct {
+				Name    string  `json:"name"`
+				UsedPct float64 `json:"used_pct"`
+			} `json:"members"`
+		} `json:"accounts"`
+	}](t, getJSON(t, ts, teamPath+"/weekly-share", cookies), http.StatusOK)
+	if report.Pct != 20 || !report.Split || report.MemberCount != 2 || report.MemberLimit != 10 || len(report.Accounts) != 1 {
+		t.Fatalf("team report: %+v", report)
+	}
+	acc := report.Accounts[0]
+	if !acc.Known || acc.UsedPct < 31.5 || acc.UsedPct > 32.5 || len(acc.Members) != 2 {
+		t.Fatalf("team report account: want ~32 points over 2 members, got %+v", acc)
+	}
+	if acc.Members[0].Name != "heavy" || acc.Members[0].UsedPct < 23.5 || acc.Members[0].UsedPct > 24.5 || acc.Members[1].UsedPct < 7.5 || acc.Members[1].UsedPct > 8.5 {
+		t.Errorf("per-member parts: want heavy ~24 and light ~8, got %+v", acc.Members)
+	}
+	if resp := getJSON(t, ts, "/api/admin/teams/9999/weekly-share", cookies); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown team report: expected 404, got %d", resp.StatusCode)
+	}
+
+	// The user's stats list the caps inherited from teams.
+	stats := decode[struct {
+		TeamShares []struct {
+			TeamName string  `json:"team_name"`
+			LimitPct float64 `json:"limit_pct"`
+			Split    bool    `json:"split"`
+			Shares   []struct {
+				UsedPct float64 `json:"used_pct"`
+			} `json:"shares"`
+		} `json:"team_shares"`
+	}](t, getJSON(t, ts, "/api/admin/users/"+itoa(heavy.ID)+"/stats", cookies), http.StatusOK)
+	if len(stats.TeamShares) != 1 || stats.TeamShares[0].TeamName != "Crew 2" || stats.TeamShares[0].LimitPct != 10 || !stats.TeamShares[0].Split ||
+		len(stats.TeamShares[0].Shares) != 1 || stats.TeamShares[0].Shares[0].UsedPct < 23.5 || stats.TeamShares[0].Shares[0].UsedPct > 24.5 {
+		t.Errorf("user stats team_shares: %+v", stats.TeamShares)
+	}
+}

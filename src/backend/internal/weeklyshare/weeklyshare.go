@@ -10,6 +10,9 @@
 package weeklyshare
 
 import (
+	"fmt"
+	"math"
+	"strconv"
 	"time"
 
 	"claude-proxy/internal/database"
@@ -52,6 +55,12 @@ func AccountIDsInPools(db *gorm.DB, poolIDs []uint) ([]uint, error) {
 
 // ForUser computes the user's share on each of the given accounts.
 func ForUser(db *gorm.DB, userID uint, accountIDs []uint, cost CostFunc, now time.Time) ([]AccountShare, error) {
+	return ForUsers(db, []uint{userID}, accountIDs, cost, now)
+}
+
+// ForUsers computes the combined share of a group of users (a whole team, or
+// a single member) on each of the given accounts.
+func ForUsers(db *gorm.DB, userIDs []uint, accountIDs []uint, cost CostFunc, now time.Time) ([]AccountShare, error) {
 	shares := make([]AccountShare, 0, len(accountIDs))
 	if len(accountIDs) == 0 {
 		return shares, nil
@@ -89,9 +98,12 @@ func ForUser(db *gorm.DB, userID uint, accountIDs []uint, cost CostFunc, now tim
 		if err != nil {
 			return nil, err
 		}
-		mine, err := windowCost(db.Where("account_id = ? AND created_at >= ? AND user_id = ?", account.ID, windowStart, userID), cost)
-		if err != nil {
-			return nil, err
+		var mine float64
+		if len(userIDs) > 0 {
+			mine, err = windowCost(db.Where("account_id = ? AND created_at >= ? AND user_id IN ?", account.ID, windowStart, userIDs), cost)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if total > 0 {
 			share.UsedPct = float64(q.SevenDayPct) * mine / total
@@ -123,16 +135,16 @@ func windowCost(scope *gorm.DB, cost CostFunc) (float64, error) {
 	return total, nil
 }
 
-// Blocked returns the accounts on which the user has reached limitPct, and the
+// Blocked returns the accounts on which the group has reached limitPct, and the
 // earliest moment one of them frees up. limitPct <= 0 means no limit.
-func Blocked(shares []AccountShare, limitPct int) (map[uint]struct{}, *time.Time) {
+func Blocked(shares []AccountShare, limitPct float64) (map[uint]struct{}, *time.Time) {
 	blocked := make(map[uint]struct{})
 	if limitPct <= 0 {
 		return blocked, nil
 	}
 	var earliest *time.Time
 	for _, s := range shares {
-		if !s.Known || s.UsedPct < float64(limitPct) {
+		if !s.Known || s.UsedPct < limitPct {
 			continue
 		}
 		blocked[s.AccountID] = struct{}{}
@@ -141,4 +153,73 @@ func Blocked(shares []AccountShare, limitPct int) (map[uint]struct{}, *time.Time
 		}
 	}
 	return blocked, earliest
+}
+
+// Rule is one cap that applies to a user: their own, or one inherited from a
+// team they belong to.
+type Rule struct {
+	Label    string  `json:"label"`
+	TeamID   uint    `json:"team_id,omitempty"` // 0 for the user's own limit
+	TeamName string  `json:"team_name,omitempty"`
+	LimitPct float64 `json:"limit_pct"` // the cap that applies to Group, per account
+	TeamPct  int     `json:"team_limit_pct,omitempty"`
+	Split    bool    `json:"split,omitempty"`   // team cap divided equally between its members
+	Members  int     `json:"members,omitempty"` // team size when it matters
+	// Group is whose usage counts against LimitPct: the user alone, or for a
+	// shared (not split) team cap every member together.
+	Group []uint `json:"-"`
+}
+
+// RulesFor lists every weekly cap that binds the user. All of them apply; on
+// each account the tightest one decides.
+//
+//   - the user's own weekly_share_pct counts the user's usage alone;
+//   - a team with a share and "split equally" gives each member
+//     pct / members and counts each member's own usage;
+//   - a team with a share and no split is one pot: the usage of all members
+//     counts together against pct.
+func RulesFor(db *gorm.DB, user *database.User) ([]Rule, error) {
+	var rules []Rule
+	if user.WeeklySharePct > 0 {
+		rules = append(rules, Rule{Label: "user", LimitPct: float64(user.WeeklySharePct), Group: []uint{user.ID}})
+	}
+	var teams []database.Team
+	if err := db.Select("teams.id", "teams.name", "teams.weekly_share_pct", "teams.weekly_share_split").
+		Joins("JOIN user_teams ON user_teams.team_id = teams.id").
+		Where("user_teams.user_id = ? AND teams.weekly_share_pct > 0", user.ID).
+		Order("teams.id").Find(&teams).Error; err != nil {
+		return nil, err
+	}
+	for _, team := range teams {
+		var members []uint
+		if err := db.Model(&database.UserTeam{}).Where("team_id = ?", team.ID).Order("user_id").Pluck("user_id", &members).Error; err != nil {
+			return nil, err
+		}
+		rule := Rule{Label: "team", TeamID: team.ID, TeamName: team.Name, TeamPct: team.WeeklySharePct, Split: team.WeeklyShareSplit, Members: len(members)}
+		if team.WeeklyShareSplit && len(members) > 0 {
+			rule.LimitPct = float64(team.WeeklySharePct) / float64(len(members))
+			rule.Group = []uint{user.ID}
+		} else {
+			rule.LimitPct = float64(team.WeeklySharePct)
+			rule.Group = members
+		}
+		rules = append(rules, rule)
+	}
+	return rules, nil
+}
+
+func fmtPct(v float64) string {
+	return strconv.FormatFloat(math.Round(v*10)/10, 'f', -1, 64)
+}
+
+// Describe says in one phrase what the rule is, for refusal messages.
+func (r Rule) Describe() string {
+	switch {
+	case r.TeamID == 0:
+		return fmt.Sprintf("your limit of %s%%", fmtPct(r.LimitPct))
+	case r.Split:
+		return fmt.Sprintf("team %q allows you %s%% each: its %d%% split equally between %d members", r.TeamName, fmtPct(r.LimitPct), r.TeamPct, r.Members)
+	default:
+		return fmt.Sprintf("team %q limit of %d%% shared by its %d members", r.TeamName, r.TeamPct, r.Members)
+	}
 }

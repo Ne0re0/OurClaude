@@ -173,6 +173,7 @@ func (s *Server) SetupAdminRouter() http.Handler {
 		r.Delete("/api/admin/teams/{id}", teamsH.Delete)
 		r.Post("/api/admin/teams/{id}/members", teamsH.AddMembers)
 		r.Delete("/api/admin/teams/{id}/members/{userId}", teamsH.RemoveMember)
+		r.Get("/api/admin/teams/{id}/weekly-share", teamsH.WeeklyShare)
 
 		// Accounts
 		accountsH := handlers.NewAccountsHandler(s.db, s.enc, s.oauth, s.poolMgr, s.cfg)

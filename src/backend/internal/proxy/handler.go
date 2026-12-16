@@ -160,7 +160,7 @@ func New(db *gorm.DB, poolMgr *pool.Manager, upstream string, redisURL string, s
 		quotaAlerts: quotaAlertState{lastSent: make(map[uint]time.Time)},
 		aliases:     aliasCache{data: make(map[string]string)},
 		quotas:      quotaCache{cache: make(map[uint]*quotaCacheEntry)},
-		shares:      shareCache{cache: make(map[uint]shareCacheEntry)},
+		shares:      shareCache{cache: make(map[string]shareCacheEntry)},
 		respCache:   newResponseCache(0), // TTL read from settings per-request
 		client: &http.Client{
 			Timeout: 5 * time.Minute,
@@ -422,15 +422,37 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Weekly share: accounts on which this user has used up their percentage of
-	// the weekly quota are skipped; other accounts keep serving them.
+	// Weekly share: accounts on which the user (or their team) has used up the
+	// allowed percentage of the weekly quota are skipped; other accounts keep
+	// serving them. Every cap that applies is checked.
 	var shareBlocked map[uint]struct{}
 	var shareResetsAt *time.Time
+	var shareReasons []string
 	shareAccounts := 0
-	if user.WeeklySharePct > 0 && r.Method == http.MethodPost && strings.TrimPrefix(r.URL.Path, "/proxy") == "/v1/messages" {
-		shares := h.weeklyShares(user.ID, usablePoolIDs)
-		shareAccounts = len(shares)
-		shareBlocked, shareResetsAt = weeklyshare.Blocked(shares, user.WeeklySharePct)
+	if r.Method == http.MethodPost && strings.TrimPrefix(r.URL.Path, "/proxy") == "/v1/messages" {
+		shareBlocked = make(map[uint]struct{})
+		rules, err := weeklyshare.RulesFor(h.db, user)
+		if err != nil {
+			// Fail open: a database hiccup must not lock users out.
+			log.Printf("proxy: weekly share: failed to load limits of user %d: %v", user.ID, err)
+		}
+		for _, rule := range rules {
+			shares := h.ruleShares(user.ID, rule, usablePoolIDs)
+			if len(shares) > shareAccounts {
+				shareAccounts = len(shares)
+			}
+			blocked, resetsAt := weeklyshare.Blocked(shares, rule.LimitPct)
+			if len(blocked) == 0 {
+				continue
+			}
+			shareReasons = append(shareReasons, rule.Describe())
+			for id := range blocked {
+				shareBlocked[id] = struct{}{}
+			}
+			if resetsAt != nil && (shareResetsAt == nil || resetsAt.Before(*shareResetsAt)) {
+				shareResetsAt = resetsAt
+			}
+		}
 	}
 
 	const maxRetries = 3
@@ -456,11 +478,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			if len(shareBlocked) > 0 {
-				msg := fmt.Sprintf("weekly share reached: you may use %d%% of each account's weekly quota and have used it on ", user.WeeklySharePct)
-				if len(shareBlocked) == shareAccounts {
+				msg := "weekly share reached on "
+				if len(shareBlocked) >= shareAccounts {
 					msg += fmt.Sprintf("all %d account(s) of your pools", shareAccounts)
 				} else {
-					msg += fmt.Sprintf("%d of the %d account(s) of your pools; the others are unavailable right now", len(shareBlocked), shareAccounts)
+					msg += fmt.Sprintf("%d of the %d account(s) of your pools", len(shareBlocked), shareAccounts)
+				}
+				msg += " (" + strings.Join(shareReasons, "; ") + ")"
+				if len(shareBlocked) < shareAccounts {
+					msg += "; the others are unavailable right now"
 				}
 				if shareResetsAt != nil {
 					msg += "; next reset " + shareResetsAt.UTC().Format("2006-01-02 15:04 UTC")
@@ -648,8 +674,10 @@ func upstreamOAuthAccountUnavailable(resp *http.Response) (bool, string) {
 	return false, ""
 }
 
-// shareCache keeps each user's weekly-share standing for a short while: it
-// takes a few aggregate queries per account and moves slowly.
+// shareCache keeps weekly-share standings for a short while: they take a few
+// aggregate queries per account and move slowly. Only the standing is cached;
+// the limits themselves are read on every request, so changing one applies
+// at once.
 type shareCacheEntry struct {
 	shares    []weeklyshare.AccountShare
 	expiresAt time.Time
@@ -657,18 +685,19 @@ type shareCacheEntry struct {
 
 type shareCache struct {
 	mu    sync.Mutex
-	cache map[uint]shareCacheEntry // keyed by user ID
+	cache map[string]shareCacheEntry // keyed by user, team and the group counted
 }
 
 const shareCacheTTL = 30 * time.Second
 
-// weeklyShares returns the user's standing on every account of their pools. On
-// a database error it returns nothing, so the limit fails open rather than
-// locking users out.
-func (h *Handler) weeklyShares(userID uint, poolIDs []uint) []weeklyshare.AccountShare {
+// ruleShares returns the standing of the rule's group on every account of the
+// user's pools. On a database error it returns nothing, so the limit fails
+// open rather than locking users out.
+func (h *Handler) ruleShares(userID uint, rule weeklyshare.Rule, poolIDs []uint) []weeklyshare.AccountShare {
 	now := time.Now()
+	key := fmt.Sprintf("%d/%d/%v", userID, rule.TeamID, rule.Group)
 	h.shares.mu.Lock()
-	entry, ok := h.shares.cache[userID]
+	entry, ok := h.shares.cache[key]
 	h.shares.mu.Unlock()
 	if ok && now.Before(entry.expiresAt) {
 		return entry.shares
@@ -678,13 +707,13 @@ func (h *Handler) weeklyShares(userID uint, poolIDs []uint) []weeklyshare.Accoun
 		log.Printf("proxy: weekly share: failed to list accounts of user %d: %v", userID, err)
 		return nil
 	}
-	shares, err := weeklyshare.ForUser(h.db, userID, accountIDs, EstimateCostRow, now)
+	shares, err := weeklyshare.ForUsers(h.db, rule.Group, accountIDs, EstimateCostRow, now)
 	if err != nil {
 		log.Printf("proxy: weekly share: failed to compute for user %d: %v", userID, err)
 		return nil
 	}
 	h.shares.mu.Lock()
-	h.shares.cache[userID] = shareCacheEntry{shares: shares, expiresAt: now.Add(shareCacheTTL)}
+	h.shares.cache[key] = shareCacheEntry{shares: shares, expiresAt: now.Add(shareCacheTTL)}
 	h.shares.mu.Unlock()
 	return shares
 }
