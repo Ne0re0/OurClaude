@@ -53,6 +53,7 @@ type User struct {
 	DailyTokenQuota   int        `gorm:"default:0" json:"daily_token_quota"`   // 0 = unlimited
 	MonthlyTokenQuota int        `gorm:"default:0" json:"monthly_token_quota"` // 0 = unlimited
 	MonthlyBudgetUSD  float64    `gorm:"default:0" json:"monthly_budget_usd"`  // 0 = unlimited
+	WeeklySharePct    int        `gorm:"default:0" json:"weekly_share_pct"`    // max % of each account's weekly quota, 0 = unlimited
 	AllowedModels     string     `json:"allowed_models"`                       // comma-separated, empty = all; '*' wildcard
 	BlockedModels     string     `json:"blocked_models"`                       // comma-separated, always denied; '*' wildcard
 	IPWhitelist       string     `json:"ip_whitelist"`                         // comma-separated CIDRs, empty = all

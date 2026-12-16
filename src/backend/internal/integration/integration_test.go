@@ -6,13 +6,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"claude-proxy/internal/config"
+	"claude-proxy/internal/crypto"
 	"claude-proxy/internal/database"
 	"claude-proxy/internal/server"
 
@@ -29,6 +32,12 @@ func setupServer(t *testing.T) (*httptest.Server, *config.Config) {
 // to ":memory:" opens its own empty database, so those need a file.
 func setupServerWithDB(t *testing.T, dbPath string) (*httptest.Server, *config.Config) {
 	t.Helper()
+	return setupServerWithUpstream(t, dbPath, "http://localhost:9999")
+}
+
+// setupServerWithUpstream also points the proxy at a fake Anthropic API.
+func setupServerWithUpstream(t *testing.T, dbPath, anthropicURL string) (*httptest.Server, *config.Config) {
+	t.Helper()
 
 	cfg := &config.Config{
 		WebPort:       "0",
@@ -36,7 +45,7 @@ func setupServerWithDB(t *testing.T, dbPath string) (*httptest.Server, *config.C
 		JWTExpiry:     1 * time.Hour,
 		DBType:        "sqlite",
 		DBPath:        dbPath,
-		AnthropicURL:  "http://localhost:9999",
+		AnthropicURL:  anthropicURL,
 		EncryptionKey: "test-enc-key-12345",
 	}
 
@@ -891,5 +900,184 @@ func TestDeleteUserThroughAPI(t *testing.T) {
 	}
 	if code, _ := proxyStatus(t, ts, user.APIToken, http.MethodGet, "/v1/models", ""); code != http.StatusUnauthorized {
 		t.Errorf("deleted user's token still accepted by the proxy: %d", code)
+	}
+}
+
+func TestWeeklyShareLimit(t *testing.T) {
+	// Fake Anthropic API: records which pooled account served each request.
+	var mu sync.Mutex
+	var served []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		served = append(served, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	lastServed := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(served) == 0 {
+			return ""
+		}
+		return served[len(served)-1]
+	}
+	servedCount := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(served)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "share.db")
+	ts, cfg := setupServerWithUpstream(t, dbPath, upstream.URL)
+	cookies := login(t, ts)
+	db, err := database.New("sqlite", dbPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pool := decode[struct {
+		ID uint `json:"id"`
+	}](t, postJSON(t, ts, "/api/admin/pools", map[string]string{"name": "Pool"}, cookies), http.StatusCreated)
+	newUser := func(name string, sharePct int) userJSON {
+		t.Helper()
+		return decode[userJSON](t, postJSON(t, ts, "/api/admin/users", map[string]interface{}{
+			"name": name, "pool_ids": []uint{pool.ID}, "weekly_share_pct": sharePct,
+		}, cookies), http.StatusCreated)
+	}
+	everywhere := newUser("over-on-both", 20) // past 20% on both accounts
+	partly := newUser("over-on-one", 20)      // past 20% on account A only
+	unlimited := newUser("no-limit", 0)       // heavy user without a limit
+
+	enc := crypto.NewEncryptor(cfg.EncryptionKey)
+	now := time.Now()
+	resets := now.Add(72 * time.Hour)
+	for i, name := range []string{"A", "B"} {
+		id := uint(i + 1)
+		token, _ := enc.Encrypt("token-" + name)
+		for _, row := range []any{
+			&database.ClaudeAccount{ID: id, Name: name, AccessToken: token, RefreshToken: token, RefreshTokenHash: "hash-" + name, ExpiresAt: now.Add(24 * time.Hour), AccountType: "oauth", Status: "active"},
+			&database.AccountPool{AccountID: id, PoolID: pool.ID},
+			// Both accounts sit at 80% of their week.
+			&database.AccountQuota{AccountID: id, SevenDayPct: 80, SevenDayResets: resets.Format(time.RFC3339), FiveHourAvailable: true, FiveHourPct: int(id) * 10},
+		} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatalf("seed %T: %v", row, err)
+			}
+		}
+	}
+	use := func(user userJSON, accountID uint, tokens int) {
+		t.Helper()
+		if err := db.Create(&database.UsageLog{UserID: user.ID, AccountID: accountID, Model: "claude-sonnet-5-5", InputTokens: tokens, CreatedAt: now.Add(-time.Hour)}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Account A (80%): everywhere 30% of the cost => 24 pts, partly 30% => 24 pts, unlimited 40% => 32 pts.
+	use(everywhere, 1, 300)
+	use(partly, 1, 300)
+	use(unlimited, 1, 400)
+	// Account B (80%): everywhere 50% => 40 pts, partly 10% => 8 pts, unlimited 40% => 32 pts.
+	use(everywhere, 2, 500)
+	use(partly, 2, 100)
+	use(unlimited, 2, 400)
+
+	send := func(user userJSON, method, path string) (*http.Response, string) {
+		t.Helper()
+		var reader io.Reader
+		if method == http.MethodPost {
+			reader = strings.NewReader(`{"model":"claude-sonnet-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`)
+		}
+		req, _ := http.NewRequest(method, ts.URL+"/proxy"+path, reader)
+		req.Header.Set("x-api-key", user.APIToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp, string(body)
+	}
+
+	// Over the share on every account: refused, nothing reaches Anthropic.
+	before := servedCount()
+	resp, body := send(everywhere, http.MethodPost, "/v1/messages")
+	if resp.StatusCode != http.StatusTooManyRequests || !strings.Contains(body, "weekly share reached") || !strings.Contains(body, "20%") || !strings.Contains(body, "all 2 account(s)") {
+		t.Fatalf("over on both accounts: expected a 429 weekly-share error, got %d: %s", resp.StatusCode, body)
+	}
+	if resp.Header.Get("Retry-After") == "" {
+		t.Error("the refusal should carry Retry-After")
+	}
+	if servedCount() != before {
+		t.Error("a refused request must not be forwarded upstream")
+	}
+	// Endpoints that spend no quota stay open.
+	if resp, body := send(everywhere, http.MethodPost, "/v1/messages/count_tokens"); resp.StatusCode == http.StatusTooManyRequests {
+		t.Errorf("count_tokens must not be share-limited: %s", body)
+	}
+	if resp, body := send(everywhere, http.MethodGet, "/v1/models"); resp.StatusCode == http.StatusTooManyRequests {
+		t.Errorf("the model list must not be share-limited: %s", body)
+	}
+
+	// Over on A only: served, and by B. Account A would otherwise win the pick
+	// (lower five-hour usage), so this shows the skip and not luck.
+	for i := 0; i < 3; i++ {
+		if resp, body := send(partly, http.MethodPost, "/v1/messages"); resp.StatusCode != http.StatusOK {
+			t.Fatalf("over on one account: expected 200 through the other, got %d: %s", resp.StatusCode, body)
+		}
+		if got := lastServed(); got != "token-B" {
+			t.Fatalf("over on account A: request %d was served by %q, want token-B", i, got)
+		}
+	}
+	// No limit: served by the preferred account even far past 20 points.
+	if resp, body := send(unlimited, http.MethodPost, "/v1/messages"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("unlimited user: expected 200, got %d: %s", resp.StatusCode, body)
+	}
+	if got := lastServed(); got != "token-A" {
+		t.Fatalf("unlimited user should get the preferred account, got %q", got)
+	}
+
+	// Raising the limit takes effect at once (the standing is cached, the limit is not).
+	userPath := "/api/admin/users/" + itoa(everywhere.ID)
+	decode[userJSON](t, doJSON(t, ts, http.MethodPut, userPath, map[string]interface{}{"weekly_share_pct": 30}, cookies), http.StatusOK)
+	if resp, body := send(everywhere, http.MethodPost, "/v1/messages"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("limit raised to 30%% (24 pts on A): expected 200, got %d: %s", resp.StatusCode, body)
+	}
+	if got := lastServed(); got != "token-A" {
+		t.Fatalf("with a 30%% limit only account A is open, got %q", got)
+	}
+	decode[userJSON](t, doJSON(t, ts, http.MethodPut, userPath, map[string]interface{}{"weekly_share_pct": 0}, cookies), http.StatusOK)
+	if resp, body := send(everywhere, http.MethodPost, "/v1/messages"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("limit removed: expected 200, got %d: %s", resp.StatusCode, body)
+	}
+
+	// Validation.
+	for _, bad := range []int{-1, 101} {
+		if resp := doJSON(t, ts, http.MethodPut, userPath, map[string]interface{}{"weekly_share_pct": bad}, cookies); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("weekly_share_pct=%d on update: expected 400, got %d", bad, resp.StatusCode)
+		}
+		if resp := postJSON(t, ts, "/api/admin/users", map[string]interface{}{"name": "bad", "weekly_share_pct": bad}, cookies); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("weekly_share_pct=%d on create: expected 400, got %d", bad, resp.StatusCode)
+		}
+	}
+
+	// The admin sees each user's standing per account.
+	stats := decode[struct {
+		WeeklySharePct int `json:"weekly_share_pct"`
+		WeeklyShare    []struct {
+			AccountID   uint    `json:"account_id"`
+			AccountName string  `json:"account_name"`
+			WeeklyPct   int     `json:"weekly_pct"`
+			UsedPct     float64 `json:"used_pct"`
+			Known       bool    `json:"known"`
+		} `json:"weekly_share"`
+	}](t, getJSON(t, ts, "/api/admin/users/"+itoa(partly.ID)+"/stats", cookies), http.StatusOK)
+	if stats.WeeklySharePct != 20 || len(stats.WeeklyShare) != 2 {
+		t.Fatalf("stats: got limit %d and %d account(s), want 20 and 2", stats.WeeklySharePct, len(stats.WeeklyShare))
+	}
+	a := stats.WeeklyShare[0]
+	if a.AccountName != "A" || !a.Known || a.WeeklyPct != 80 || a.UsedPct < 22 || a.UsedPct > 24.1 {
+		// 24 points from the seed, slightly diluted by the requests served above.
+		t.Errorf("stats for account A: got %+v, want about 24 points of 80%%", a)
 	}
 }

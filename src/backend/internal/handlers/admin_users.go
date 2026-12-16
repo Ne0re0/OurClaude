@@ -10,6 +10,8 @@ import (
 
 	"claude-proxy/internal/database"
 	"claude-proxy/internal/middleware"
+	"claude-proxy/internal/proxy"
+	"claude-proxy/internal/weeklyshare"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -50,6 +52,7 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		BlockedModels     string     `json:"blocked_models"`
 		IPWhitelist       string     `json:"ip_whitelist"`
 		MonthlyBudgetUSD  float64    `json:"monthly_budget_usd"`
+		WeeklySharePct    int        `json:"weekly_share_pct"`
 		ExtraHeaders      string     `json:"extra_headers"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -63,6 +66,10 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	if !teamsExist(h.db, req.TeamIDs) {
 		writeJSON(w, http.StatusBadRequest, errResp("unknown team in team_ids"))
+		return
+	}
+	if req.WeeklySharePct < 0 || req.WeeklySharePct > 100 {
+		writeJSON(w, http.StatusBadRequest, errResp("weekly_share_pct must be between 0 and 100"))
 		return
 	}
 
@@ -79,6 +86,7 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		BlockedModels:     normalizeModelList(req.BlockedModels),
 		IPWhitelist:       req.IPWhitelist,
 		MonthlyBudgetUSD:  req.MonthlyBudgetUSD,
+		WeeklySharePct:    req.WeeklySharePct,
 		ExtraHeaders:      req.ExtraHeaders,
 	}
 
@@ -136,6 +144,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		BlockedModels     *string  `json:"blocked_models"`
 		IPWhitelist       *string  `json:"ip_whitelist"`
 		MonthlyBudgetUSD  *float64 `json:"monthly_budget_usd"`
+		WeeklySharePct    *int     `json:"weekly_share_pct"`
 		ExtraHeaders      *string  `json:"extra_headers"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -183,6 +192,13 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.MonthlyBudgetUSD != nil {
 		updates["monthly_budget_usd"] = *req.MonthlyBudgetUSD
+	}
+	if req.WeeklySharePct != nil {
+		if *req.WeeklySharePct < 0 || *req.WeeklySharePct > 100 {
+			writeJSON(w, http.StatusBadRequest, errResp("weekly_share_pct must be between 0 and 100"))
+			return
+		}
+		updates["weekly_share_pct"] = *req.WeeklySharePct
 	}
 	if req.ExtraHeaders != nil {
 		updates["extra_headers"] = *req.ExtraHeaders
@@ -441,9 +457,22 @@ func (h *UsersHandler) GetStats(w http.ResponseWriter, r *http.Request) {
 	var accounts []database.ClaudeAccount
 	h.db.Where("owner_user_id = ?", id).Find(&accounts)
 
+	// Standing against the weekly share on each account the user can reach;
+	// computed even without a limit so the admin can see it before setting one.
+	var poolIDs []uint
+	h.db.Table("user_pools").Where("user_id = ?", id).Pluck("pool_id", &poolIDs)
+	shares := []weeklyshare.AccountShare{}
+	if accountIDs, err := weeklyshare.AccountIDsInPools(h.db, poolIDs); err == nil {
+		if computed, err := weeklyshare.ForUser(h.db, id, accountIDs, proxy.EstimateCostRow, time.Now()); err == nil {
+			shares = computed
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"today":    queryPeriod(todayStart),
-		"week":     queryPeriod(weekStart),
-		"accounts": accounts,
+		"today":            queryPeriod(todayStart),
+		"week":             queryPeriod(weekStart),
+		"accounts":         accounts,
+		"weekly_share_pct": user.WeeklySharePct,
+		"weekly_share":     shares,
 	})
 }

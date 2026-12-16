@@ -21,6 +21,7 @@ import (
 	"claude-proxy/internal/pool"
 	"claude-proxy/internal/ratelimit"
 	"claude-proxy/internal/sse"
+	"claude-proxy/internal/weeklyshare"
 
 	"gorm.io/gorm"
 )
@@ -134,6 +135,7 @@ type Handler struct {
 	quotaAlerts quotaAlertState
 	aliases     aliasCache
 	quotas      quotaCache
+	shares      shareCache
 	respCache   *responseCache
 	inflight    sync.Map // map[string]struct{} for in-flight idempotency keys
 }
@@ -158,6 +160,7 @@ func New(db *gorm.DB, poolMgr *pool.Manager, upstream string, redisURL string, s
 		quotaAlerts: quotaAlertState{lastSent: make(map[uint]time.Time)},
 		aliases:     aliasCache{data: make(map[string]string)},
 		quotas:      quotaCache{cache: make(map[uint]*quotaCacheEntry)},
+		shares:      shareCache{cache: make(map[uint]shareCacheEntry)},
 		respCache:   newResponseCache(0), // TTL read from settings per-request
 		client: &http.Client{
 			Timeout: 5 * time.Minute,
@@ -419,6 +422,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Weekly share: accounts on which this user has used up their percentage of
+	// the weekly quota are skipped; other accounts keep serving them.
+	var shareBlocked map[uint]struct{}
+	var shareResetsAt *time.Time
+	shareAccounts := 0
+	if user.WeeklySharePct > 0 && r.Method == http.MethodPost && strings.TrimPrefix(r.URL.Path, "/proxy") == "/v1/messages" {
+		shares := h.weeklyShares(user.ID, usablePoolIDs)
+		shareAccounts = len(shares)
+		shareBlocked, shareResetsAt = weeklyshare.Blocked(shares, user.WeeklySharePct)
+	}
+
 	const maxRetries = 3
 	var lastErr error
 	var rateLimitCount int
@@ -426,10 +440,36 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	attemptedAccountIDs := make(map[uint]struct{}, maxRetries)
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		account, err := h.pool.GetAccountForUserExcludingModel(usablePoolIDs, attemptedAccountIDs, modelRequest.Model)
+		skip := attemptedAccountIDs
+		if len(shareBlocked) > 0 {
+			skip = make(map[uint]struct{}, len(attemptedAccountIDs)+len(shareBlocked))
+			for id := range attemptedAccountIDs {
+				skip[id] = struct{}{}
+			}
+			for id := range shareBlocked {
+				skip[id] = struct{}{}
+			}
+		}
+		account, err := h.pool.GetAccountForUserExcludingModel(usablePoolIDs, skip, modelRequest.Model)
 		if err != nil {
 			if lastErr != nil {
 				break
+			}
+			if len(shareBlocked) > 0 {
+				msg := fmt.Sprintf("weekly share reached: you may use %d%% of each account's weekly quota and have used it on ", user.WeeklySharePct)
+				if len(shareBlocked) == shareAccounts {
+					msg += fmt.Sprintf("all %d account(s) of your pools", shareAccounts)
+				} else {
+					msg += fmt.Sprintf("%d of the %d account(s) of your pools; the others are unavailable right now", len(shareBlocked), shareAccounts)
+				}
+				if shareResetsAt != nil {
+					msg += "; next reset " + shareResetsAt.UTC().Format("2006-01-02 15:04 UTC")
+					if wait := int(time.Until(*shareResetsAt).Seconds()); wait > 0 {
+						w.Header().Set("Retry-After", strconv.Itoa(wait))
+					}
+				}
+				writeError(w, http.StatusTooManyRequests, msg)
+				return
 			}
 			if strings.HasPrefix(strings.ToLower(modelRequest.Model), "claude-mythos-") {
 				writeError(w, http.StatusServiceUnavailable, "no account assigned to "+modelRequest.Model+" in your pools")
@@ -606,6 +646,47 @@ func upstreamOAuthAccountUnavailable(resp *http.Response) (bool, string) {
 		return true, message
 	}
 	return false, ""
+}
+
+// shareCache keeps each user's weekly-share standing for a short while: it
+// takes a few aggregate queries per account and moves slowly.
+type shareCacheEntry struct {
+	shares    []weeklyshare.AccountShare
+	expiresAt time.Time
+}
+
+type shareCache struct {
+	mu    sync.Mutex
+	cache map[uint]shareCacheEntry // keyed by user ID
+}
+
+const shareCacheTTL = 30 * time.Second
+
+// weeklyShares returns the user's standing on every account of their pools. On
+// a database error it returns nothing, so the limit fails open rather than
+// locking users out.
+func (h *Handler) weeklyShares(userID uint, poolIDs []uint) []weeklyshare.AccountShare {
+	now := time.Now()
+	h.shares.mu.Lock()
+	entry, ok := h.shares.cache[userID]
+	h.shares.mu.Unlock()
+	if ok && now.Before(entry.expiresAt) {
+		return entry.shares
+	}
+	accountIDs, err := weeklyshare.AccountIDsInPools(h.db, poolIDs)
+	if err != nil {
+		log.Printf("proxy: weekly share: failed to list accounts of user %d: %v", userID, err)
+		return nil
+	}
+	shares, err := weeklyshare.ForUser(h.db, userID, accountIDs, EstimateCostRow, now)
+	if err != nil {
+		log.Printf("proxy: weekly share: failed to compute for user %d: %v", userID, err)
+		return nil
+	}
+	h.shares.mu.Lock()
+	h.shares.cache[userID] = shareCacheEntry{shares: shares, expiresAt: now.Add(shareCacheTTL)}
+	h.shares.mu.Unlock()
+	return shares
 }
 
 // teamModelRules returns the model restrictions of every team the user belongs
@@ -1333,6 +1414,11 @@ var modelPricingProxy = []modelPrice{
 // unknownModelPrice charges models missing from the table at the top rate, so a
 // new or unlisted model cannot be used to spend a budget for free.
 var unknownModelPrice = modelPrice{"", 10, 50, 1.00}
+
+// EstimateCostRow prices a usage row in USD at API rates.
+func EstimateCostRow(model string, input, output, cacheRead, cacheWrite int64) float64 {
+	return estimateCostRow(model, input, output, cacheRead, cacheWrite)
+}
 
 func estimateCostRow(model string, input, output, cacheRead, cacheWrite int64) float64 {
 	price := unknownModelPrice

@@ -65,6 +65,7 @@ export const usersApi = {
                   blocked_models?: string
                   ip_whitelist?: string
                   monthly_budget_usd?: number
+                  weekly_share_pct?: number
                   extra_headers?: string
                   team_ids?: number[]
                 }) => post<User>('/admin/users', body),
@@ -79,6 +80,7 @@ export const usersApi = {
                   blocked_models: string
                   ip_whitelist: string
                   monthly_budget_usd: number
+                  weekly_share_pct: number
                   extra_headers: string
                   team_ids: number[]
                 }>) => put<User>(`/admin/users/${id}`, body),
@@ -341,6 +343,7 @@ export interface User {
   blocked_models: string
   ip_whitelist: string
   monthly_budget_usd: number
+  weekly_share_pct: number
   extra_headers: string
   teams?: { id: number; name: string }[]
   created_at: string
@@ -350,6 +353,18 @@ export interface UserStats {
   today:    { requests: number; input_tokens: number; output_tokens: number }
   week:     { requests: number; input_tokens: number; output_tokens: number }
   accounts: Account[]
+  weekly_share_pct: number
+  weekly_share: WeeklyShare[]
+}
+
+// One user's standing on one Claude account for its current weekly window.
+export interface WeeklyShare {
+  account_id: number
+  account_name: string
+  weekly_pct: number    // the account's overall weekly utilization
+  used_pct: number      // points of it attributed to this user
+  resets_at?: string
+  known: boolean        // false = no usable quota reading, limit not enforced
 }
 
 export interface UsageLog {

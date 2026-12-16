@@ -147,6 +147,7 @@ function CreateUserModal({ pools, teams, onClose }: { pools: Pool[]; teams: Team
   const [blockedModels, setBlockedModels] = useState('')
   const [ipWhitelist, setIpWhitelist] = useState('')
   const [monthlyBudget, setMonthlyBudget] = useState('')
+  const [weeklyShare, setWeeklyShare] = useState('')
   const [extraHeaders, setExtraHeaders] = useState('')
   const [error, setError]     = useState('')
   const qc = useQueryClient()
@@ -162,6 +163,7 @@ function CreateUserModal({ pools, teams, onClose }: { pools: Pool[]; teams: Team
       ...(blockedModels ? { blocked_models: blockedModels } : {}),
       ...(ipWhitelist   ? { ip_whitelist: ipWhitelist }     : {}),
       ...(monthlyBudget ? { monthly_budget_usd: Number(monthlyBudget) } : {}),
+      ...(weeklyShare ? { weekly_share_pct: Number(weeklyShare) } : {}),
       ...(extraHeaders  ? { extra_headers: extraHeaders }   : {}),
       ...(teamIds.length ? { team_ids: teamIds } : {}),
     }),
@@ -239,7 +241,16 @@ function CreateUserModal({ pools, teams, onClose }: { pools: Pool[]; teams: Team
                 value={monthlyBudget} onChange={e => setMonthlyBudget(e.target.value)} placeholder="0 = unlimited"
               />
             </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Weekly share %</label>
+              <input
+                type="number" min="0" max="100" step="1"
+                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm dark:bg-gray-700 dark:text-white dark:placeholder-gray-400"
+                value={weeklyShare} onChange={e => setWeeklyShare(e.target.value)} placeholder="0 = unlimited"
+              />
+            </div>
           </div>
+          <p className="text-xs text-gray-400 -mt-2">Weekly share: the most this user may take of each Claude account's weekly quota.</p>
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Extra headers (JSON, optional)</label>
             <textarea
@@ -284,6 +295,7 @@ function EditUserModal({ user, pools, teams, onClose }: { user: User; pools: Poo
   const [blockedModels2, setBlockedModels2] = useState(user.blocked_models ?? '')
   const [ipWhitelist2, setIpWhitelist2] = useState(user.ip_whitelist ?? '')
   const [monthlyBudget2, setMonthlyBudget2] = useState(String(user.monthly_budget_usd ?? 0))
+  const [weeklyShare2, setWeeklyShare2] = useState(String(user.weekly_share_pct ?? 0))
   const [extraHeaders2, setExtraHeaders2] = useState(user.extra_headers ?? '')
   const qc = useQueryClient()
 
@@ -297,6 +309,7 @@ function EditUserModal({ user, pools, teams, onClose }: { user: User; pools: Poo
       blocked_models: blockedModels2,
       ip_whitelist: ipWhitelist2,
       monthly_budget_usd: Number(monthlyBudget2),
+      weekly_share_pct: Number(weeklyShare2),
       extra_headers: extraHeaders2,
       team_ids: teamIds,
     }),
@@ -357,6 +370,11 @@ function EditUserModal({ user, pools, teams, onClose }: { user: User; pools: Poo
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Monthly budget $</label>
             <input type="number" min="0" step="0.01" className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm dark:bg-gray-700 dark:text-white dark:placeholder-gray-400" value={monthlyBudget2} onChange={e => setMonthlyBudget2(e.target.value)} placeholder="0 = unlimited" />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Weekly share % (0 = unlimited)</label>
+            <input type="number" min="0" max="100" step="1" className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm dark:bg-gray-700 dark:text-white dark:placeholder-gray-400" value={weeklyShare2} onChange={e => setWeeklyShare2(e.target.value)} placeholder="0 = unlimited" />
+            <p className="text-xs text-gray-400 mt-1">The most this user may take of each Claude account's weekly quota.</p>
           </div>
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Extra headers (JSON)</label>
@@ -635,7 +653,10 @@ export default function Users() {
                           {new Date(user.token_expires_at) < new Date() ? 'expired' : 'expires ' + new Date(user.token_expires_at).toLocaleDateString()}
                         </span>
                       ) : null}
-                      {!user.daily_token_quota && !user.monthly_token_quota && !user.token_expires_at && <span className="text-gray-300">—</span>}
+                      {user.weekly_share_pct > 0 ? (
+                        <span className="flex items-center gap-1" title="Maximum share of each account's weekly quota"><Gauge className="w-3 h-3" />{user.weekly_share_pct}% of week</span>
+                      ) : null}
+                      {!user.daily_token_quota && !user.monthly_token_quota && !user.weekly_share_pct && !user.token_expires_at && <span className="text-gray-300">—</span>}
                     </div>
                   </td>
                   <td className="px-6 py-4"><Badge active={user.active} /></td>
