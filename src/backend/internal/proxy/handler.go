@@ -478,7 +478,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if modelListRequest && resp.StatusCode == http.StatusOK {
-			filtered, err := h.filterModelList(resp.Body, poolIDs)
+			filtered, err := h.filterModelList(resp.Body, poolIDs, user.AllowedModels)
 			resp.Body.Close()
 			if err != nil {
 				log.Printf("proxy: failed to filter model list: %v", err)
@@ -594,19 +594,71 @@ func upstreamOAuthAccountUnavailable(resp *http.Response) (bool, string) {
 	return false, ""
 }
 
-func (h *Handler) filterModelList(body io.Reader, poolIDs []uint) ([]byte, error) {
-	var assignments []string
+// modelSet parses a comma-separated allowlist; nil means "no restriction".
+func modelSet(allowedModels string) map[string]bool {
+	var set map[string]bool
+	for _, model := range strings.Split(allowedModels, ",") {
+		if model = strings.ToLower(strings.TrimSpace(model)); model != "" {
+			if set == nil {
+				set = make(map[string]bool)
+			}
+			set[model] = true
+		}
+	}
+	return set
+}
+
+// filterModelList reduces the upstream catalog to the models this user can
+// actually call: allowed by the user's allowlist, allowed by at least one of
+// their pools, and — for account-assigned Mythos models — assigned to an account
+// in a pool that allows them.
+func (h *Handler) filterModelList(body io.Reader, poolIDs []uint, userAllowedModels string) ([]byte, error) {
+	var pools []database.Pool
+	if err := h.db.Select("id", "allowed_models").Where("id IN ?", poolIDs).Find(&pools).Error; err != nil {
+		return nil, err
+	}
+	poolAllowlists := make(map[uint]map[string]bool, len(poolIDs))
+	for _, id := range poolIDs {
+		poolAllowlists[id] = nil
+	}
+	for _, p := range pools {
+		poolAllowlists[p.ID] = modelSet(p.AllowedModels)
+	}
+	userAllowlist := modelSet(userAllowedModels)
+
+	var assignments []struct {
+		PoolID       uint
+		MythosModels string
+	}
 	if err := h.db.Table("claude_accounts").
 		Joins("JOIN account_pools ON account_pools.account_id = claude_accounts.id").
 		Where("account_pools.pool_id IN ? AND claude_accounts.status IN ?", poolIDs, []string{"active", "exhausted"}).
-		Pluck("COALESCE(claude_accounts.mythos_models, '')", &assignments).Error; err != nil {
+		Select("account_pools.pool_id AS pool_id, COALESCE(claude_accounts.mythos_models, '') AS mythos_models").
+		Scan(&assignments).Error; err != nil {
 		return nil, err
 	}
-	allowed := make(map[string]bool)
-	for _, assigned := range assignments {
-		for _, model := range strings.Split(assigned, ",") {
-			allowed[strings.ToLower(strings.TrimSpace(model))] = true
+	assigned := make(map[string]bool)
+	for _, a := range assignments {
+		poolAllowlist := poolAllowlists[a.PoolID]
+		for model := range modelSet(a.MythosModels) {
+			if poolAllowlist == nil || poolAllowlist[model] {
+				assigned[model] = true
+			}
 		}
+	}
+	visible := func(id string) bool {
+		if userAllowlist != nil && !userAllowlist[id] {
+			return false
+		}
+		if id == "claude-mythos-5-1" || id == "claude-mythos-5-2" {
+			return assigned[id]
+		}
+		for _, poolAllowlist := range poolAllowlists {
+			if poolAllowlist == nil || poolAllowlist[id] {
+				return true
+			}
+		}
+		return false
 	}
 	var list map[string]json.RawMessage
 	data, err := io.ReadAll(io.LimitReader(body, 4*1024*1024))
@@ -630,7 +682,7 @@ func (h *Handler) filterModelList(body io.Reader, poolIDs []uint) ([]byte, error
 			continue
 		}
 		id := strings.ToLower(model.ID)
-		if (id == "claude-mythos-5-1" || id == "claude-mythos-5-2") && !allowed[id] {
+		if !visible(id) {
 			continue
 		}
 		seen[id] = true
@@ -642,7 +694,7 @@ func (h *Handler) filterModelList(body io.Reader, poolIDs []uint) ([]byte, error
 		{"claude-mythos-5-2", "Claude Mythos 5.2"},
 		{"claude-mythos-5-1", "Claude Mythos 5.1"},
 	} {
-		if !allowed[model.id] || seen[model.id] {
+		if !visible(model.id) || seen[model.id] {
 			continue
 		}
 		entry, _ := json.Marshal(map[string]string{
