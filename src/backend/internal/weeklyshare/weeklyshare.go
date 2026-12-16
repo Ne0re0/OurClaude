@@ -28,9 +28,9 @@ type AccountShare struct {
 	WeeklyPct   int        `json:"weekly_pct"`          // the account's overall weekly utilization
 	UsedPct     float64    `json:"used_pct"`            // points of that utilization attributed to the user
 	ResetsAt    *time.Time `json:"resets_at,omitempty"` // end of the account's weekly window
-	// Known is false when there is no usable quota reading for the current
-	// window (never polled, poll error, or the window has rolled over since the
-	// last poll). The limit is not enforced on such an account.
+	// Known is false when there is no quota reading for the current window
+	// (never polled, or the window has rolled over since the last poll). The
+	// limit is not enforced on such an account.
 	Known bool `json:"known"`
 }
 
@@ -73,7 +73,10 @@ func ForUser(db *gorm.DB, userID uint, accountIDs []uint, cost CostFunc, now tim
 		share := AccountShare{AccountID: account.ID, AccountName: account.Name}
 		q, ok := quotaByAccount[account.ID]
 		resetsAt, err := time.Parse(time.RFC3339, q.SevenDayResets)
-		if !ok || q.Error != "" || err != nil || !resetsAt.After(now) {
+		// A failed poll keeps the previous reading and only sets q.Error; that
+		// reading still belongs to this window (utilization only grows within
+		// one), so it is used rather than lifting the limit on every hiccup.
+		if !ok || err != nil || !resetsAt.After(now) {
 			shares = append(shares, share)
 			continue
 		}

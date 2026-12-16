@@ -59,8 +59,8 @@ func TestForUserAttributesUtilizationByCost(t *testing.T) {
 		&database.AccountQuota{AccountID: 1, SevenDayPct: 60, SevenDayResets: resets.Format(time.RFC3339)},
 		// Account 2: the last reading belongs to a window that already ended.
 		&database.AccountQuota{AccountID: 2, SevenDayPct: 90, SevenDayResets: now.Add(-time.Hour).Format(time.RFC3339)},
-		// Account 3: polling failed.
-		&database.AccountQuota{AccountID: 3, SevenDayPct: 90, SevenDayResets: resets.Format(time.RFC3339), Error: "API 500"},
+		// Account 3: the latest poll failed; the previous reading is still there.
+		&database.AccountQuota{AccountID: 3, SevenDayPct: 90, SevenDayResets: resets.Format(time.RFC3339), Error: "rate limited (429) — will back off"},
 		// Account 4: never polled. Account 5: polled, nobody used it through the proxy.
 		// (with the microsecond timestamp format Anthropic actually returns)
 		&database.AccountQuota{AccountID: 5, SevenDayPct: 40, SevenDayResets: resets.Format("2006-01-02T15:04:05.000000-07:00")},
@@ -92,10 +92,14 @@ func TestForUserAttributesUtilizationByCost(t *testing.T) {
 	if s := byID[1]; !s.Known || s.WeeklyPct != 60 || math.Abs(s.UsedPct-15) > 1e-9 || s.ResetsAt == nil || !s.ResetsAt.Equal(resets) {
 		t.Errorf("account 1: got %+v, want known, 60%% weekly, 15 points used", s)
 	}
-	for _, id := range []uint{2, 3, 4} {
+	for _, id := range []uint{2, 4} {
 		if s := byID[id]; s.Known || s.UsedPct != 0 {
-			t.Errorf("account %d has no usable reading and must be unknown, got %+v", id, s)
+			t.Errorf("account %d has no reading for the current window and must be unknown, got %+v", id, s)
 		}
+	}
+	// A failed poll must not lift the limit: user 1 is alone on account 3.
+	if s := byID[3]; !s.Known || math.Abs(s.UsedPct-90) > 1e-9 {
+		t.Errorf("account 3: a poll error should keep the last reading (90 points), got %+v", s)
 	}
 	if s := byID[5]; !s.Known || s.UsedPct != 0 {
 		t.Errorf("account 5: unused through the proxy, want known with 0 points, got %+v", s)
