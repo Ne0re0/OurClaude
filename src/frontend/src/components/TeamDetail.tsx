@@ -124,9 +124,9 @@ export default function TeamDetail() {
   })
 
   const team = teams.find((t: Team) => t.id === teamId)
-  const members = allUsers.filter((u: User) => u.team_id === teamId)
-  const candidates = allUsers.filter((u: User) => u.team_id !== teamId)
-  const teamName = (tid?: number) => teams.find((t: Team) => t.id === tid)?.name
+  const inTeam = (u: User) => (u.teams ?? []).some(t => t.id === teamId)
+  const members = allUsers.filter(inTeam)
+  const candidates = allUsers.filter((u: User) => !inTeam(u))
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['teams'] })
@@ -295,17 +295,17 @@ export default function TeamDetail() {
             <div className="flex flex-wrap items-center gap-2">
               {candidates.map((u: User) => {
                 const picked = toAdd.includes(u.id)
-                const from = teamName(u.team_id)
+                const others = (u.teams ?? []).map(t => t.name).join(', ')
                 return (
                   <button
                     key={u.id} aria-pressed={picked}
                     onClick={() => setToAdd(picked ? toAdd.filter(x => x !== u.id) : [...toAdd, u.id])}
-                    title={from ? `Currently in ${from} — will move here` : undefined}
+                    title={others ? `Also in ${others}` : undefined}
                     className={`text-sm px-3 py-1 rounded-full border ${picked
                       ? 'bg-brand-500 border-brand-500 text-white'
                       : 'border-gray-300 text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700'}`}
                   >
-                    {u.name}{from && <span className={`ml-1 text-xs ${picked ? 'text-white/80' : 'text-gray-400'}`}>({from})</span>}
+                    {u.name}
                   </button>
                 )
               })}

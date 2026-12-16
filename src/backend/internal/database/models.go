@@ -57,8 +57,7 @@ type User struct {
 	BlockedModels     string     `json:"blocked_models"`                       // comma-separated, always denied; '*' wildcard
 	IPWhitelist       string     `json:"ip_whitelist"`                         // comma-separated CIDRs, empty = all
 	ExtraHeaders      string     `json:"extra_headers"`                        // JSON map injected into upstream requests
-	TeamID            *uint      `gorm:"index" json:"team_id,omitempty"`
-	Team              *Team      `gorm:"foreignKey:TeamID" json:"team,omitempty"`
+	Teams             []*Team    `gorm:"many2many:user_teams;joinForeignKey:UserID;joinReferences:TeamID" json:"teams,omitempty"`
 	CreatedAt         time.Time  `json:"created_at"`
 }
 
@@ -185,6 +184,14 @@ type UserPool struct {
 	UserID uint  `gorm:"not null;index;uniqueIndex:user_pool_unique" json:"user_id"`
 	PoolID uint  `gorm:"not null;index;uniqueIndex:user_pool_unique" json:"pool_id"`
 	Pool   *Pool `gorm:"foreignKey:PoolID" json:"pool,omitempty"`
+}
+
+// UserTeam is a many-to-many join between users and teams: a user may belong
+// to several teams and is bound by the model rules of all of them.
+type UserTeam struct {
+	ID     uint `gorm:"primarykey" json:"id"`
+	UserID uint `gorm:"not null;index;uniqueIndex:user_team_unique" json:"user_id"`
+	TeamID uint `gorm:"not null;index;uniqueIndex:user_team_unique" json:"team_id"`
 }
 
 // InvitePool is a many-to-many join between invites and pools.

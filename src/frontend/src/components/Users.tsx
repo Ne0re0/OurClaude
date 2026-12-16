@@ -2,7 +2,7 @@ import { useState, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { usersApi, poolsApi, teamsApi, User, Pool, Team, UserStats, Account } from '../lib/api'
 import { Link, useNavigate } from 'react-router-dom'
-import { Plus, RotateCcw, Trash2, Edit2, Copy, Check, Clock, Gauge, Terminal, Link2, X } from 'lucide-react'
+import { Plus, RotateCcw, Trash2, Edit2, Copy, Check, Clock, Gauge, Terminal, Link2, X, Pencil } from 'lucide-react'
 import { useToast } from './ToastProvider'
 import { ModelRulesFields, ModelChips } from './ModelRules'
 import { copyToClipboard } from '../lib/clipboard'
@@ -34,22 +34,89 @@ function CopyToken({ token }: { token: string }) {
   )
 }
 
+// TeamsCell shows a user's teams in the table and lets the admin change them in
+// place: each chip toggles one membership immediately. It expands inline (no
+// popover) because the table scrolls horizontally and would clip one.
+function TeamsCell({ user, teams }: { user: User; teams: Team[] }) {
+  const [editing, setEditing] = useState(false)
+  const qc = useQueryClient()
+  const toast = useToast()
+  const mine = user.teams ?? []
+  const isMember = (teamId: number) => mine.some(t => t.id === teamId)
+
+  const toggle = useMutation({
+    mutationFn: (team: Team) => isMember(team.id)
+      ? teamsApi.removeMember(team.id, user.id)
+      : teamsApi.addMembers(team.id, [user.id]),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['users'] })
+      qc.invalidateQueries({ queryKey: ['teams'] })
+    },
+    onError: (e: Error) => toast(e.message, false),
+  })
+
+  if (teams.length === 0) {
+    return <Link to="/teams" className="text-xs text-gray-400 hover:text-brand-500 hover:underline">Create a team</Link>
+  }
+
+  if (!editing) {
+    return (
+      <button
+        onClick={() => setEditing(true)}
+        title="Change teams"
+        aria-label={`Change teams of ${user.name}`}
+        className="group flex flex-wrap items-center gap-1 text-left rounded-lg -mx-1 px-1 py-0.5 hover:bg-gray-100 dark:hover:bg-gray-700"
+      >
+        {mine.length === 0
+          ? <span className="text-xs text-gray-400 dark:text-gray-500">No team</span>
+          : mine.map(t => (
+              <span key={t.id} className="px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">{t.name}</span>
+            ))}
+        <Pencil className="w-3 h-3 text-gray-300 group-hover:text-brand-500" />
+      </button>
+    )
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1 max-w-[260px]">
+      {teams.map(t => {
+        const on = isMember(t.id)
+        return (
+          <button
+            key={t.id} role="checkbox" aria-checked={on} disabled={toggle.isPending}
+            onClick={() => toggle.mutate(t)}
+            title={on ? `Remove ${user.name} from ${t.name}` : `Add ${user.name} to ${t.name}`}
+            className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border disabled:opacity-60 ${on
+              ? 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-700'
+              : 'border-dashed border-gray-300 text-gray-500 hover:border-indigo-400 hover:text-indigo-600 dark:border-gray-600 dark:text-gray-400'}`}
+          >
+            {on ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+            {t.name}
+          </button>
+        )
+      })}
+      <button onClick={() => setEditing(false)} className="px-2 py-0.5 text-xs text-brand-500 hover:underline">Done</button>
+    </div>
+  )
+}
+
 function fmt(n: number) {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1_000) return `${(n / 1_000).toFixed(0)}K`
   return String(n)
 }
 
-function PoolCheckboxList({ pools, selected, onChange }: {
-  pools: Pool[]
+function PoolCheckboxList({ pools, selected, onChange, empty = 'No pools available.' }: {
+  pools: { id: number; name: string; description?: string }[]
   selected: number[]
   onChange: (ids: number[]) => void
+  empty?: string
 }) {
   function toggle(id: number) {
     onChange(selected.includes(id) ? selected.filter(x => x !== id) : [...selected, id])
   }
   if (pools.length === 0) {
-    return <p className="text-sm text-gray-400 dark:text-gray-500 italic">No pools available.</p>
+    return <p className="text-sm text-gray-400 dark:text-gray-500 italic">{empty}</p>
   }
   return (
     <div className="border border-gray-200 dark:border-gray-600 rounded-lg max-h-36 overflow-y-auto divide-y divide-gray-100 dark:divide-gray-700">
@@ -72,7 +139,7 @@ function PoolCheckboxList({ pools, selected, onChange }: {
 function CreateUserModal({ pools, teams, onClose }: { pools: Pool[]; teams: Team[]; onClose: () => void }) {
   const [name, setName]       = useState('')
   const [poolIds, setPoolIds] = useState<number[]>([])
-  const [teamId, setTeamId]   = useState('')
+  const [teamIds, setTeamIds] = useState<number[]>([])
   const [expiresAt, setExpiresAt] = useState('')
   const [dailyQuota, setDailyQuota]     = useState('')
   const [monthlyQuota, setMonthlyQuota] = useState('')
@@ -96,7 +163,7 @@ function CreateUserModal({ pools, teams, onClose }: { pools: Pool[]; teams: Team
       ...(ipWhitelist   ? { ip_whitelist: ipWhitelist }     : {}),
       ...(monthlyBudget ? { monthly_budget_usd: Number(monthlyBudget) } : {}),
       ...(extraHeaders  ? { extra_headers: extraHeaders }   : {}),
-      ...(teamId ? { team_id: Number(teamId) } : {}),
+      ...(teamIds.length ? { team_ids: teamIds } : {}),
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['users'] })
@@ -183,15 +250,8 @@ function CreateUserModal({ pools, teams, onClose }: { pools: Pool[]; teams: Team
             <p className="text-xs text-gray-400 mt-1">{"JSON object. Example: {\"x-custom\": \"value\"}"}</p>
           </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Team (optional)</label>
-            <select
-              value={teamId}
-              onChange={e => setTeamId(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm dark:bg-gray-700 dark:text-white"
-            >
-              <option value="">— No team —</option>
-              {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Teams (optional)</label>
+            <PoolCheckboxList pools={teams} selected={teamIds} onChange={setTeamIds} empty="No teams yet." />
           </div>
           {error && <p className="text-sm text-red-600">{error}</p>}
         </div>
@@ -216,7 +276,7 @@ function EditUserModal({ user, pools, teams, onClose }: { user: User; pools: Poo
   const initialPoolIds = (user.pools ?? []).map(p => p.id)
 
   const [poolIds, setPoolIds] = useState<number[]>(initialPoolIds)
-  const [teamId, setTeamId]   = useState(String(user.team_id ?? ''))
+  const [teamIds, setTeamIds] = useState<number[]>((user.teams ?? []).map(t => t.id))
   const [active, setActive] = useState(user.active)
   const [dailyQuota, setDailyQuota]     = useState(String(user.daily_token_quota ?? 0))
   const [monthlyQuota, setMonthlyQuota] = useState(String(user.monthly_token_quota ?? 0))
@@ -238,10 +298,11 @@ function EditUserModal({ user, pools, teams, onClose }: { user: User; pools: Poo
       ip_whitelist: ipWhitelist2,
       monthly_budget_usd: Number(monthlyBudget2),
       extra_headers: extraHeaders2,
-      team_id: teamId ? Number(teamId) : null,
+      team_ids: teamIds,
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['users'] })
+      qc.invalidateQueries({ queryKey: ['teams'] })
       onClose()
     },
   })
@@ -302,15 +363,8 @@ function EditUserModal({ user, pools, teams, onClose }: { user: User; pools: Poo
             <textarea className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm font-mono text-xs dark:bg-gray-700 dark:text-white dark:placeholder-gray-400" rows={2} value={extraHeaders2} onChange={e => setExtraHeaders2(e.target.value)} placeholder='{"x-custom": "value"}' />
           </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Team (optional)</label>
-            <select
-              value={teamId}
-              onChange={e => setTeamId(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm dark:bg-gray-700 dark:text-white"
-            >
-              <option value="">— No team —</option>
-              {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
+            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Teams (optional)</label>
+            <PoolCheckboxList pools={teams} selected={teamIds} onChange={setTeamIds} empty="No teams yet." />
           </div>
         </div>
         <div className="flex gap-3 mt-6">
@@ -545,6 +599,7 @@ export default function Users() {
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Name</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Token</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Pools</th>
+                <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Teams</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Models</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Quotas</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Status</th>
@@ -559,6 +614,7 @@ export default function Users() {
                   </td>
                   <td className="px-6 py-4" onClick={e => e.stopPropagation()}><CopyToken token={user.api_token} /></td>
                   <td className="px-6 py-4"><PoolBadges user={user} /></td>
+                  <td className="px-6 py-4" onClick={e => e.stopPropagation()}><TeamsCell user={user} teams={teams} /></td>
                   <td className="px-6 py-4 text-sm text-gray-400 dark:text-gray-500">{user.allowed_models || user.blocked_models ? (
                     <span className="font-mono text-xs block max-w-[160px]">
                       {user.allowed_models && <span className="truncate block" title={user.allowed_models}>{user.allowed_models}</span>}

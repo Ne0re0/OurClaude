@@ -27,7 +27,7 @@ func (h *TeamsHandler) List(w http.ResponseWriter, r *http.Request) {
 		TeamID uint
 		N      int64
 	}
-	h.db.Model(&database.User{}).Select("team_id, COUNT(*) AS n").Where("team_id IS NOT NULL").Group("team_id").Scan(&counts)
+	h.db.Model(&database.UserTeam{}).Select("team_id, COUNT(*) AS n").Group("team_id").Scan(&counts)
 	byTeam := make(map[uint]int64, len(counts))
 	for _, c := range counts {
 		byTeam[c.TeamID] = c.N
@@ -49,7 +49,7 @@ func (h *TeamsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, errResp("team not found"))
 		return
 	}
-	h.db.Model(&database.User{}).Where("team_id = ?", team.ID).Count(&team.MemberCount)
+	h.db.Model(&database.UserTeam{}).Where("team_id = ?", team.ID).Count(&team.MemberCount)
 	writeJSON(w, http.StatusOK, team)
 }
 
@@ -125,7 +125,7 @@ func (h *TeamsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, errResp("team not found"))
 		return
 	}
-	h.db.Model(&database.User{}).Where("team_id = ?", team.ID).Count(&team.MemberCount)
+	h.db.Model(&database.UserTeam{}).Where("team_id = ?", team.ID).Count(&team.MemberCount)
 	logAudit(h.db, r, "update_team", "team:"+team.Name, "")
 	writeJSON(w, http.StatusOK, team)
 }
@@ -141,8 +141,13 @@ func (h *TeamsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, errResp("team not found"))
 		return
 	}
-	h.db.Model(&database.User{}).Where("team_id = ?", id).Update("team_id", nil)
-	if err := h.db.Delete(&database.Team{}, id).Error; err != nil {
+	err = h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("team_id = ?", id).Delete(&database.UserTeam{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&database.Team{}, id).Error
+	})
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errResp("failed to delete team"))
 		return
 	}
@@ -150,7 +155,7 @@ func (h *TeamsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"message": "team deleted"})
 }
 
-// AddMembers moves the given users into the team (a user has at most one team).
+// AddMembers adds the given users to the team; their other teams are kept.
 func (h *TeamsHandler) AddMembers(w http.ResponseWriter, r *http.Request) {
 	id, err := parseID(r)
 	if err != nil {
@@ -179,11 +184,27 @@ func (h *TeamsHandler) AddMembers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, errResp("unknown user in user_ids"))
 		return
 	}
-	if err := h.db.Model(&database.User{}).Where("id IN ?", req.UserIDs).Update("team_id", team.ID).Error; err != nil {
+	err = h.db.Transaction(func(tx *gorm.DB) error {
+		var existing []uint
+		if err := tx.Model(&database.UserTeam{}).Where("team_id = ?", team.ID).Pluck("user_id", &existing).Error; err != nil {
+			return err
+		}
+		already := uniqueIDs(existing)
+		for userID := range uniqueIDs(req.UserIDs) {
+			if _, ok := already[userID]; ok {
+				continue
+			}
+			if err := tx.Create(&database.UserTeam{UserID: userID, TeamID: team.ID}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errResp("failed to add members"))
 		return
 	}
-	h.db.Model(&database.User{}).Where("team_id = ?", team.ID).Count(&team.MemberCount)
+	h.db.Model(&database.UserTeam{}).Where("team_id = ?", team.ID).Count(&team.MemberCount)
 	logAudit(h.db, r, "add_team_members", "team:"+team.Name, strconv.Itoa(len(req.UserIDs))+" user(s)")
 	writeJSON(w, http.StatusOK, team)
 }
@@ -205,16 +226,18 @@ func (h *TeamsHandler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, errResp("team not found"))
 		return
 	}
-	var user database.User
-	if err := h.db.Where("id = ? AND team_id = ?", userID, id).First(&user).Error; err != nil {
-		writeJSON(w, http.StatusNotFound, errResp("user is not a member of this team"))
-		return
-	}
-	if err := h.db.Model(&database.User{}).Where("id = ?", user.ID).Update("team_id", nil).Error; err != nil {
+	res := h.db.Where("user_id = ? AND team_id = ?", userID, id).Delete(&database.UserTeam{})
+	if res.Error != nil {
 		writeJSON(w, http.StatusInternalServerError, errResp("failed to remove member"))
 		return
 	}
-	h.db.Model(&database.User{}).Where("team_id = ?", team.ID).Count(&team.MemberCount)
+	if res.RowsAffected == 0 {
+		writeJSON(w, http.StatusNotFound, errResp("user is not a member of this team"))
+		return
+	}
+	var user database.User
+	h.db.Select("id", "name").First(&user, userID)
+	h.db.Model(&database.UserTeam{}).Where("team_id = ?", team.ID).Count(&team.MemberCount)
 	logAudit(h.db, r, "remove_team_member", "team:"+team.Name, "user:"+user.Name)
 	writeJSON(w, http.StatusOK, team)
 }

@@ -164,6 +164,14 @@ export default function UserDetail() {
             Created {new Date(user.created_at).toLocaleDateString()}
             {user.token_expires_at && <> &middot; Token expires {new Date(user.token_expires_at).toLocaleDateString()}</>}
           </p>
+          {(user.teams ?? []).length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              <span className="text-xs text-gray-400 dark:text-gray-500">Teams</span>
+              {(user.teams ?? []).map(t => (
+                <Link key={t.id} to={'/teams/' + t.id} className="px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-900/40 dark:text-indigo-300">{t.name}</Link>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

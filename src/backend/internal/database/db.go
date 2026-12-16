@@ -69,6 +69,10 @@ func New(dbType, path, dsn string) (*gorm.DB, error) {
 		return nil, err
 	}
 
+	if err := migrateLegacyUserTeams(db); err != nil {
+		return nil, fmt.Errorf("migrate users.team_id to user_teams: %w", err)
+	}
+
 	// Composite indexes for frequent query patterns
 	indexes := []struct {
 		model   any
@@ -88,6 +92,25 @@ func New(dbType, path, dsn string) (*gorm.DB, error) {
 	}
 
 	return db, nil
+}
+
+// migrateLegacyUserTeams moves memberships from the old single users.team_id
+// column into user_teams. The column is cleared afterwards so that the copy
+// runs once: otherwise a user removed from a team would rejoin it on restart.
+func migrateLegacyUserTeams(db *gorm.DB) error {
+	if !db.Migrator().HasColumn(&User{}, "team_id") {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`INSERT INTO user_teams (user_id, team_id)
+			SELECT u.id, u.team_id FROM users u
+			WHERE u.team_id IS NOT NULL
+			  AND EXISTS (SELECT 1 FROM teams t WHERE t.id = u.team_id)
+			  AND NOT EXISTS (SELECT 1 FROM user_teams ut WHERE ut.user_id = u.id AND ut.team_id = u.team_id)`).Error; err != nil {
+			return err
+		}
+		return tx.Exec("UPDATE users SET team_id = NULL WHERE team_id IS NOT NULL").Error
+	})
 }
 
 func tableName(db *gorm.DB, model any) string {

@@ -21,6 +21,7 @@ func schemaModels() []any {
 		&ConversationLog{},
 		&AccountPool{},
 		&UserPool{},
+		&UserTeam{},
 		&InvitePool{},
 		&SetupToken{},
 		&MCPServer{},

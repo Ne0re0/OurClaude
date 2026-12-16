@@ -26,7 +26,7 @@ func NewUsersHandler(db *gorm.DB) *UsersHandler {
 
 func (h *UsersHandler) List(w http.ResponseWriter, r *http.Request) {
 	var users []database.User
-	if err := h.db.Preload("Pools").Find(&users).Error; err != nil {
+	if err := h.db.Preload("Pools").Preload("Teams").Find(&users).Error; err != nil {
 		writeJSON(w, http.StatusInternalServerError, errResp("failed to fetch users"))
 		return
 	}
@@ -42,7 +42,7 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name              string     `json:"name"`
 		PoolIDs           []uint     `json:"pool_ids"`
-		TeamID            *uint      `json:"team_id"`
+		TeamIDs           []uint     `json:"team_ids"`
 		TokenExpiresAt    *time.Time `json:"token_expires_at"`
 		DailyTokenQuota   int        `json:"daily_token_quota"`
 		MonthlyTokenQuota int        `json:"monthly_token_quota"`
@@ -61,13 +61,17 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !teamsExist(h.db, req.TeamIDs) {
+		writeJSON(w, http.StatusBadRequest, errResp("unknown team in team_ids"))
+		return
+	}
+
 	token := "sk-proxy-" + strings.ReplaceAll(uuid.New().String(), "-", "")
 
 	user := database.User{
 		Name:              req.Name,
 		APIToken:          token,
 		Active:            true,
-		TeamID:            req.TeamID,
 		TokenExpiresAt:    req.TokenExpiresAt,
 		DailyTokenQuota:   req.DailyTokenQuota,
 		MonthlyTokenQuota: req.MonthlyTokenQuota,
@@ -83,10 +87,14 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Sync user_pools join table
+	// Sync user_pools and user_teams join tables
 	syncUserPools(h.db, user.ID, req.PoolIDs)
+	if err := syncUserTeams(h.db, user.ID, req.TeamIDs); err != nil {
+		writeJSON(w, http.StatusInternalServerError, errResp("failed to set teams"))
+		return
+	}
 
-	h.db.Preload("Pools").First(&user, user.ID)
+	h.db.Preload("Pools").Preload("Teams").First(&user, user.ID)
 	logAudit(h.db, r, "create_user", "user:"+req.Name, "")
 	writeJSON(w, http.StatusCreated, user)
 }
@@ -99,7 +107,7 @@ func (h *UsersHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var user database.User
-	if err := h.db.Preload("Pools").First(&user, id).Error; err != nil {
+	if err := h.db.Preload("Pools").Preload("Teams").First(&user, id).Error; err != nil {
 		writeJSON(w, http.StatusNotFound, errResp("user not found"))
 		return
 	}
@@ -117,18 +125,18 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name              string          `json:"name"`
-		PoolIDs           *[]uint         `json:"pool_ids"`
-		TeamID            json.RawMessage `json:"team_id"` // absent = unchanged, null or 0 = leave the team
-		Active            *bool           `json:"active"`
-		TokenExpiresAt    *string         `json:"token_expires_at"` // ISO string or null
-		DailyTokenQuota   *int            `json:"daily_token_quota"`
-		MonthlyTokenQuota *int            `json:"monthly_token_quota"`
-		AllowedModels     *string         `json:"allowed_models"`
-		BlockedModels     *string         `json:"blocked_models"`
-		IPWhitelist       *string         `json:"ip_whitelist"`
-		MonthlyBudgetUSD  *float64        `json:"monthly_budget_usd"`
-		ExtraHeaders      *string         `json:"extra_headers"`
+		Name              string   `json:"name"`
+		PoolIDs           *[]uint  `json:"pool_ids"`
+		TeamIDs           *[]uint  `json:"team_ids"` // absent = unchanged, [] = leave every team
+		Active            *bool    `json:"active"`
+		TokenExpiresAt    *string  `json:"token_expires_at"` // ISO string or null
+		DailyTokenQuota   *int     `json:"daily_token_quota"`
+		MonthlyTokenQuota *int     `json:"monthly_token_quota"`
+		AllowedModels     *string  `json:"allowed_models"`
+		BlockedModels     *string  `json:"blocked_models"`
+		IPWhitelist       *string  `json:"ip_whitelist"`
+		MonthlyBudgetUSD  *float64 `json:"monthly_budget_usd"`
+		ExtraHeaders      *string  `json:"extra_headers"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, errResp("invalid request body"))
@@ -179,23 +187,9 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.ExtraHeaders != nil {
 		updates["extra_headers"] = *req.ExtraHeaders
 	}
-	if len(req.TeamID) > 0 {
-		var teamID *uint
-		if err := json.Unmarshal(req.TeamID, &teamID); err != nil {
-			writeJSON(w, http.StatusBadRequest, errResp("invalid team_id"))
-			return
-		}
-		if teamID == nil || *teamID == 0 {
-			updates["team_id"] = nil
-		} else {
-			var count int64
-			h.db.Model(&database.Team{}).Where("id = ?", *teamID).Count(&count)
-			if count == 0 {
-				writeJSON(w, http.StatusBadRequest, errResp("team not found"))
-				return
-			}
-			updates["team_id"] = *teamID
-		}
+	if req.TeamIDs != nil && !teamsExist(h.db, *req.TeamIDs) {
+		writeJSON(w, http.StatusBadRequest, errResp("unknown team in team_ids"))
+		return
 	}
 
 	if len(updates) > 0 {
@@ -209,8 +203,14 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.PoolIDs != nil {
 		syncUserPools(h.db, id, *req.PoolIDs)
 	}
+	if req.TeamIDs != nil {
+		if err := syncUserTeams(h.db, id, *req.TeamIDs); err != nil {
+			writeJSON(w, http.StatusInternalServerError, errResp("failed to set teams"))
+			return
+		}
+	}
 
-	h.db.Preload("Pools").First(&user, id)
+	h.db.Preload("Pools").Preload("Teams").First(&user, id)
 	logAudit(h.db, r, "update_user", "user:"+user.Name, "")
 	writeJSON(w, http.StatusOK, user)
 }
@@ -329,6 +329,7 @@ func deleteUser(db *gorm.DB, id uint) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		for _, owned := range []any{
 			&database.UserPool{},
+			&database.UserTeam{},
 			&database.SetupToken{},
 			&database.UserBinaryDownload{},
 			&database.ConversationLog{},
@@ -360,6 +361,31 @@ func normalizeModelList(list string) string {
 		}
 	}
 	return strings.Join(models, ",")
+}
+
+// teamsExist reports whether every given team ID exists.
+func teamsExist(db *gorm.DB, teamIDs []uint) bool {
+	if len(teamIDs) == 0 {
+		return true
+	}
+	var found int64
+	db.Model(&database.Team{}).Where("id IN ?", teamIDs).Count(&found)
+	return int(found) == len(uniqueIDs(teamIDs))
+}
+
+// syncUserTeams replaces the user's team memberships with the given teams.
+func syncUserTeams(db *gorm.DB, userID uint, teamIDs []uint) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", userID).Delete(&database.UserTeam{}).Error; err != nil {
+			return err
+		}
+		for teamID := range uniqueIDs(teamIDs) {
+			if err := tx.Create(&database.UserTeam{UserID: userID, TeamID: teamID}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // syncUserPools replaces all user_pools entries for userID with the given poolIDs.

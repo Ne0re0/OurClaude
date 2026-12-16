@@ -66,7 +66,7 @@ export const usersApi = {
                   ip_whitelist?: string
                   monthly_budget_usd?: number
                   extra_headers?: string
-                  team_id?: number
+                  team_ids?: number[]
                 }) => post<User>('/admin/users', body),
   update:      (id: number, body: Partial<{
                   name: string
@@ -80,7 +80,7 @@ export const usersApi = {
                   ip_whitelist: string
                   monthly_budget_usd: number
                   extra_headers: string
-                  team_id: number | null
+                  team_ids: number[]
                 }>) => put<User>(`/admin/users/${id}`, body),
   delete:           (id: number) => del(`/admin/users/${id}`),
   rotateToken:      (id: number) => post<{ api_token: string }>(`/admin/users/${id}/rotate-token`),
@@ -342,7 +342,7 @@ export interface User {
   ip_whitelist: string
   monthly_budget_usd: number
   extra_headers: string
-  team_id?: number
+  teams?: { id: number; name: string }[]
   created_at: string
 }
 

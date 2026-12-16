@@ -55,7 +55,7 @@ func TestDeleteUserWithActivity(t *testing.T) {
 	if err := db.Create(&team).Error; err != nil {
 		t.Fatal(err)
 	}
-	user := database.User{Name: "leaver", APIToken: "sk-proxy-leaver", TeamID: &team.ID}
+	user := database.User{Name: "leaver", APIToken: "sk-proxy-leaver"}
 	other := database.User{Name: "stayer", APIToken: "sk-proxy-stayer"}
 	for _, u := range []*database.User{&user, &other} {
 		if err := db.Create(u).Error; err != nil {
@@ -68,6 +68,8 @@ func TestDeleteUserWithActivity(t *testing.T) {
 		&account,
 		&link,
 		&database.UserPool{UserID: user.ID, PoolID: pool.ID},
+		&database.UserTeam{UserID: user.ID, TeamID: team.ID},
+		&database.UserTeam{UserID: other.ID, TeamID: team.ID},
 		&database.UsageLog{UserID: user.ID, Model: "claude-opus-5-5"},
 		&database.UsageLog{UserID: other.ID, Model: "claude-opus-5-5"},
 		&database.ConversationLog{UserID: user.ID, MessagesJSON: `[]`},
@@ -95,7 +97,7 @@ func TestDeleteUserWithActivity(t *testing.T) {
 	if n != 0 {
 		t.Fatal("user still exists")
 	}
-	for _, table := range []any{&database.UserPool{}, &database.UsageLog{}, &database.ConversationLog{}, &database.SetupToken{}, &database.UserBinaryDownload{}} {
+	for _, table := range []any{&database.UserPool{}, &database.UserTeam{}, &database.UsageLog{}, &database.ConversationLog{}, &database.SetupToken{}, &database.UserBinaryDownload{}} {
 		db.Model(table).Where("user_id = ?", user.ID).Count(&n)
 		if n != 0 {
 			t.Errorf("%T: %d row(s) left for the deleted user", table, n)
@@ -115,6 +117,10 @@ func TestDeleteUserWithActivity(t *testing.T) {
 	db.Model(&database.Team{}).Count(&n)
 	if n != 1 {
 		t.Errorf("team must survive its member's deletion, got %d", n)
+	}
+	db.Model(&database.UserTeam{}).Where("team_id = ?", team.ID).Count(&n)
+	if n != 1 {
+		t.Errorf("the other member must stay in the team, got %d membership(s)", n)
 	}
 
 	if rec := deleteUserRequest(h, strconv.FormatUint(uint64(user.ID), 10)); rec.Code != http.StatusNotFound {

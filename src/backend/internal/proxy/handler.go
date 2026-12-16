@@ -357,7 +357,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Model allow/block lists of the user and their team (after alias resolution).
 	// Every layer must permit the model; a blocklist always wins.
 	userRule := newModelRule(user.AllowedModels, user.BlockedModels)
-	teamRule, err := h.teamModelRule(user)
+	teamRules, err := h.teamModelRules(user)
 	if err != nil {
 		log.Printf("proxy: failed to load team of user %d: %v", user.ID, err)
 		writeError(w, http.StatusInternalServerError, "failed to load team restrictions")
@@ -368,9 +368,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "model not allowed for your account")
 			return
 		}
-		if !teamRule.permits(modelRequest.Model) {
-			writeError(w, http.StatusForbidden, "model not allowed for your team")
-			return
+		for _, teamRule := range teamRules {
+			if !teamRule.permits(modelRequest.Model) {
+				writeError(w, http.StatusForbidden, "model not allowed for your team")
+				return
+			}
 		}
 	}
 
@@ -490,7 +492,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if modelListRequest && resp.StatusCode == http.StatusOK {
-			filtered, err := h.filterModelList(resp.Body, poolIDs, userRule, teamRule)
+			filtered, err := h.filterModelList(resp.Body, poolIDs, append([]modelRule{userRule}, teamRules...)...)
 			resp.Body.Close()
 			if err != nil {
 				log.Printf("proxy: failed to filter model list: %v", err)
@@ -606,20 +608,21 @@ func upstreamOAuthAccountUnavailable(resp *http.Response) (bool, string) {
 	return false, ""
 }
 
-// teamModelRule returns the model restrictions of the user's team, or an empty
-// rule when the user has no team.
-func (h *Handler) teamModelRule(user *database.User) (modelRule, error) {
-	if user.TeamID == nil {
-		return modelRule{}, nil
+// teamModelRules returns the model restrictions of every team the user belongs
+// to. They all apply: the most restrictive team wins.
+func (h *Handler) teamModelRules(user *database.User) ([]modelRule, error) {
+	var teams []database.Team
+	if err := h.db.Select("teams.id", "teams.allowed_models", "teams.blocked_models").
+		Joins("JOIN user_teams ON user_teams.team_id = teams.id").
+		Where("user_teams.user_id = ?", user.ID).
+		Find(&teams).Error; err != nil {
+		return nil, err
 	}
-	var team database.Team
-	if err := h.db.Select("id", "allowed_models", "blocked_models").First(&team, *user.TeamID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return modelRule{}, nil
-		}
-		return modelRule{}, err
+	rules := make([]modelRule, 0, len(teams))
+	for _, team := range teams {
+		rules = append(rules, newModelRule(team.AllowedModels, team.BlockedModels))
 	}
-	return newModelRule(team.AllowedModels, team.BlockedModels), nil
+	return rules, nil
 }
 
 // filterModelList reduces the upstream catalog to the models this user can
