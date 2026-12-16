@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { teamsApi, usersApi, Team, User, TeamWeeklyShare } from '../lib/api'
+import { teamsApi, usersApi, accountsApi, Team, User, TeamWeeklyShare } from '../lib/api'
 import { ArrowLeft, Users, Pencil, Trash2, DollarSign, Hash, ShieldBan, UserPlus, UserMinus, Gauge } from 'lucide-react'
 import { useToast } from './ToastProvider'
 import { ModelRulesFields, ModelChips, MODEL_PRESETS, hasPattern, togglePattern, parseModels } from './ModelRules'
@@ -199,6 +199,57 @@ function WeeklyShareCard({ team }: { team: Team }) {
   )
 }
 
+function LinkedAccountsCard({ team }: { team: Team }) {
+  const qc = useQueryClient()
+  const toast = useToast()
+  const { data: detail } = useQuery({ queryKey: ['team', team.id], queryFn: () => teamsApi.get(team.id) })
+  const { data: accounts = [] } = useQuery({ queryKey: ['accounts'], queryFn: accountsApi.list })
+  const linked = detail?.accounts ?? []
+  const linkedIds = linked.map(a => a.id)
+  const save = useMutation({
+    mutationFn: (ids: number[]) => teamsApi.setAccounts(team.id, ids),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['team', team.id] })
+      qc.invalidateQueries({ queryKey: ['team-share', team.id] })
+      qc.invalidateQueries({ queryKey: ['quota-consumers'] })
+      toast('Linked accounts updated', true)
+    },
+    onError: (e: Error) => toast(e.message, false),
+  })
+  const available = accounts.filter(a => !linkedIds.includes(a.id))
+  const [pick, setPick] = useState('')
+  return (
+    <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5">
+      <h2 className="text-sm font-semibold text-gray-900 dark:text-white mb-1">Linked Anthropic accounts</h2>
+      <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+        Members can use these accounts on top of their pools, and they are tried first (a dedicated account that is exhausted hands over to the pools).
+      </p>
+      <div className="flex flex-wrap gap-2 mb-3">
+        {linked.length === 0 && <span className="text-xs text-gray-400">None linked.</span>}
+        {linked.map(a => (
+          <span key={a.id} className="inline-flex items-center gap-1.5 px-2 py-1 bg-gray-100 dark:bg-gray-700 rounded text-xs text-gray-700 dark:text-gray-200">
+            <Link to={`/accounts/${a.id}`} className="hover:underline">{a.name}</Link>
+            <span className="text-gray-400">{a.status}</span>
+            <button aria-label={`Unlink ${a.name}`} disabled={save.isPending} onClick={() => save.mutate(linkedIds.filter(i => i !== a.id))}
+              className="text-gray-400 hover:text-red-500">×</button>
+          </span>
+        ))}
+      </div>
+      {available.length > 0 && (
+        <div className="flex items-center gap-2">
+          <select aria-label="Account to link" value={pick} onChange={e => setPick(e.target.value)}
+            className="px-2 py-1.5 text-sm border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white">
+            <option value="">Select an account…</option>
+            {available.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+          <button disabled={!pick || save.isPending} onClick={() => { save.mutate([...linkedIds, Number(pick)]); setPick('') }}
+            className="px-3 py-1.5 bg-brand-500 text-white rounded-lg text-sm hover:bg-brand-600 disabled:opacity-50">Link</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function ConfirmModal({ title, message, confirmLabel, onConfirm, onCancel, danger }: {
   title: string; message: string; confirmLabel?: string
   onConfirm: () => void; onCancel: () => void; danger?: boolean
@@ -352,6 +403,8 @@ export default function TeamDetail() {
           </p>
         </div>
       </div>
+
+      <LinkedAccountsCard team={team} />
 
       <WeeklyShareCard key={`${team.weekly_share_pct}-${team.weekly_share_split}`} team={team} />
 

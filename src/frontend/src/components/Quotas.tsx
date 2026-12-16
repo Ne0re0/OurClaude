@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { quotasApi, poolsApi, AccountQuotaWithInfo, Pool } from '../lib/api'
-import { AlertTriangle, CheckCircle, Clock, XCircle, RefreshCw } from 'lucide-react'
+import { quotasApi, poolsApi, AccountQuotaWithInfo, AccountConsumption } from '../lib/api'
+import { Link } from 'react-router-dom'
+import { AlertTriangle, CheckCircle, Clock, XCircle, RefreshCw, ChevronDown, ChevronRight } from 'lucide-react'
+import { fmtPct } from './WeeklyShareBars'
 import { useToast } from './ToastProvider'
 
 function UsageBar({ label, pct, resets, color }: { label: string; pct: number; resets?: string; color?: string }) {
@@ -52,7 +54,43 @@ function maxQuotaPct(q: AccountQuotaWithInfo): number {
   return Math.max(hasFiveHourLimit(q) ? q.five_hour_pct : 0, q.seven_day_pct, q.opus_pct ?? 0, q.sonnet_pct ?? 0)
 }
 
-function AccountQuotaCard({ q }: { q: AccountQuotaWithInfo }) {
+function Consumers({ c }: { c?: AccountConsumption }) {
+  const [open, setOpen] = useState(false)
+  if (!c || !c.known || (c.teams.length === 0 && c.no_team.length === 0)) return null
+  const row = (name: string, pct: number, key: string, to?: string, indent = false) => (
+    <div key={key} className={`flex items-center justify-between text-xs ${indent ? 'pl-5' : ''}`}>
+      {to ? <Link to={to} className="text-gray-700 dark:text-gray-300 hover:underline truncate">{name}</Link> : <span className="truncate">{name}</span>}
+      <span className="text-gray-500 dark:text-gray-400 shrink-0 ml-2">{fmtPct(pct)} pts</span>
+    </div>
+  )
+  return (
+    <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
+      <button onClick={() => setOpen(!open)} className="flex items-center gap-1 text-xs font-medium text-gray-600 dark:text-gray-300">
+        {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+        Who consumes this week
+      </button>
+      {open && (
+        <div className="mt-2 space-y-2">
+          {c.teams.map(t => (
+            <div key={t.team_id} className="space-y-0.5">
+              <div className="font-medium">{row(t.name, t.used_pct, `t${t.team_id}`, `/teams/${t.team_id}`)}</div>
+              {t.members.map(m => row(m.name, m.used_pct, `t${t.team_id}u${m.user_id}`, `/users/${m.user_id}`, true))}
+            </div>
+          ))}
+          {c.no_team.length > 0 && (
+            <div className="space-y-0.5">
+              <div className="text-xs font-medium text-gray-500">No team</div>
+              {c.no_team.map(m => row(m.name, m.used_pct, `n${m.user_id}`, `/users/${m.user_id}`, true))}
+            </div>
+          )}
+          <p className="text-[11px] text-gray-400">Estimate: points of this account's weekly quota, split by cost of proxied usage. A user in several teams counts in each.</p>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AccountQuotaCard({ q, consumption }: { q: AccountQuotaWithInfo; consumption?: AccountConsumption }) {
   const maxPct = maxQuotaPct(q)
 
   return (
@@ -113,6 +151,8 @@ function AccountQuotaCard({ q }: { q: AccountQuotaWithInfo }) {
         </div>
       )}
 
+      <Consumers c={consumption} />
+
       <p className="text-xs text-gray-400 dark:text-gray-500 mt-3">
         {(() => {
           const updated = new Date(q.updated_at)
@@ -148,6 +188,9 @@ export default function Quotas() {
     queryFn: quotasApi.all,
     refetchInterval: 60_000,
   })
+
+  const { data: consumers = [] } = useQuery({ queryKey: ['quota-consumers'], queryFn: quotasApi.consumers, refetchInterval: 60_000 })
+  const consumersByAccount = new Map(consumers.map(c => [c.account_id, c]))
 
   const { data: pools = [] } = useQuery({ queryKey: ['pools'], queryFn: poolsApi.list })
 
@@ -304,7 +347,7 @@ export default function Quotas() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered
             .sort((a, b) => maxQuotaPct(b) - maxQuotaPct(a))
-            .map(q => <AccountQuotaCard key={q.account_id} q={q} />)}
+            .map(q => <AccountQuotaCard key={q.account_id} q={q} consumption={consumersByAccount.get(q.account_id)} />)}
         </div>
       )}
     </div>

@@ -275,3 +275,70 @@ func TestRuleDescribe(t *testing.T) {
 		}
 	}
 }
+
+func TestConsumptionGroupsUsersByTeam(t *testing.T) {
+	db := newDB(t)
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	resets := now.Add(3 * 24 * time.Hour)
+	windowStart := resets.Add(-week)
+
+	seed(t, db, account(1), account(2), account(3),
+		&database.AccountQuota{AccountID: 1, SevenDayPct: 50, SevenDayResets: resets.Format(time.RFC3339)},
+		// Account 2: the reading belongs to a window that already ended.
+		&database.AccountQuota{AccountID: 2, SevenDayPct: 90, SevenDayResets: now.Add(-time.Hour).Format(time.RFC3339)},
+		// Account 3: polled, nobody used it through the proxy.
+		&database.AccountQuota{AccountID: 3, SevenDayPct: 10, SevenDayResets: resets.Format(time.RFC3339)},
+		&database.Team{ID: 1, Name: "Crew"}, &database.Team{ID: 2, Name: "Ops"},
+		&database.User{ID: 1, Name: "ann", APIToken: "t1"}, &database.User{ID: 2, Name: "bob", APIToken: "t2"},
+		&database.User{ID: 3, Name: "cat", APIToken: "t3"}, &database.User{ID: 4, Name: "dan", APIToken: "t4"},
+		&database.UserTeam{UserID: 1, TeamID: 1}, &database.UserTeam{UserID: 2, TeamID: 1},
+		&database.UserTeam{UserID: 2, TeamID: 2}, // bob is in two teams
+		&database.UserTeam{UserID: 3, TeamID: 2},
+		// user 4 has no team
+
+		// Account 1, in the window: costs ann 100, bob 300, cat 100, dan 500 (of 1000).
+		usage(1, 1, "claude-sonnet-5-5", 100, now.Add(-time.Hour)),
+		usage(2, 1, "claude-sonnet-5-5", 300, now.Add(-time.Hour)),
+		usage(3, 1, "claude-sonnet-5-5", 100, now.Add(-time.Hour)),
+		usage(4, 1, "claude-sonnet-5-5", 500, now.Add(-time.Hour)),
+		usage(1, 1, "claude-sonnet-5-5", 99999, windowStart.Add(-time.Minute)), // before the window
+		usage(1, 2, "claude-sonnet-5-5", 700, now.Add(-time.Hour)),             // other account
+	)
+	got, err := Consumption(db, []uint{1, 2, 3}, flatCost, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 {
+		t.Fatalf("got %d accounts, want 3", len(got))
+	}
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+	a := got[0]
+	if !a.Known || a.WeeklyPct != 50 || a.ResetsAt == nil || !a.ResetsAt.Equal(resets) {
+		t.Fatalf("account 1: %+v", a)
+	}
+	// 50 points split by cost: ann 5, bob 15, cat 5, dan 25.
+	if len(a.Teams) != 2 {
+		t.Fatalf("account 1 teams: %+v", a.Teams)
+	}
+	crew, ops := a.Teams[0], a.Teams[1] // biggest first: Crew 20, Ops 20 -> ties break by id
+	if crew.TeamID != 1 || !near(crew.UsedPct, 20) || len(crew.Members) != 2 || crew.Members[0].Name != "bob" || !near(crew.Members[0].UsedPct, 15) || crew.Members[1].Name != "ann" {
+		t.Errorf("Crew: want bob 15 then ann 5 = 20, got %+v", crew)
+	}
+	if ops.TeamID != 2 || !near(ops.UsedPct, 20) || len(ops.Members) != 2 || ops.Members[0].Name != "bob" || ops.Members[1].Name != "cat" {
+		t.Errorf("Ops: bob counts in both teams: want bob 15 + cat 5 = 20, got %+v", ops)
+	}
+	if len(a.NoTeam) != 1 || a.NoTeam[0].Name != "dan" || !near(a.NoTeam[0].UsedPct, 25) {
+		t.Errorf("users without a team: want dan 25, got %+v", a.NoTeam)
+	}
+
+	if b := got[1]; b.Known || len(b.Teams) != 0 || len(b.NoTeam) != 0 {
+		t.Errorf("account 2 has no reading for the current window: %+v", b)
+	}
+	if c := got[2]; !c.Known || len(c.Teams) != 0 || len(c.NoTeam) != 0 {
+		t.Errorf("account 3 is known but unused through the proxy: %+v", c)
+	}
+	if none, err := Consumption(db, nil, flatCost, now); err != nil || len(none) != 0 {
+		t.Errorf("no accounts: %v %v", none, err)
+	}
+}

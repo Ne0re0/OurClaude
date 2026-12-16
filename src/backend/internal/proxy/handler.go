@@ -231,7 +231,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		log.Printf("proxy: failed to load user pool IDs (user=%d): %v", user.ID, err)
 	}
 
-	if len(poolIDs) == 0 {
+	// Accounts linked to the user's teams are usable on top of their pools.
+	linkedIDs, err := weeklyshare.AccountIDsForUserTeams(h.db, user.ID)
+	if err != nil {
+		log.Printf("proxy: failed to load team accounts of user %d: %v", user.ID, err)
+	}
+
+	if len(poolIDs) == 0 && len(linkedIDs) == 0 {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -317,7 +323,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Per-pool quotas: only the user's pools still within quota may serve this request.
 	usablePoolIDs := poolsWithinQuota(poolIDs, quotaPools, cached.poolDailyUsed, cached.poolMonthlyUsed)
-	if len(usablePoolIDs) == 0 {
+	if len(usablePoolIDs) == 0 && len(linkedIDs) == 0 {
 		writeError(w, http.StatusTooManyRequests, "pool token quota exceeded")
 		return
 	}
@@ -388,7 +394,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			modelPoolIDs = append(modelPoolIDs, p.ID)
 		}
 	}
-	if len(modelPoolIDs) == 0 {
+	if len(modelPoolIDs) == 0 && len(linkedIDs) == 0 {
 		writeError(w, http.StatusForbidden, "model not allowed in this pool")
 		return
 	}
@@ -437,7 +443,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			log.Printf("proxy: weekly share: failed to load limits of user %d: %v", user.ID, err)
 		}
 		for _, rule := range rules {
-			shares := h.ruleShares(user.ID, rule, usablePoolIDs)
+			shares := h.ruleShares(user.ID, rule, usablePoolIDs, linkedIDs)
 			if len(shares) > shareAccounts {
 				shareAccounts = len(shares)
 			}
@@ -472,7 +478,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				skip[id] = struct{}{}
 			}
 		}
-		account, err := h.pool.GetAccountForUserExcludingModel(usablePoolIDs, skip, modelRequest.Model)
+		account, err := h.pool.GetAccountForUserWithLinked(usablePoolIDs, linkedIDs, skip, modelRequest.Model)
 		if err != nil {
 			if lastErr != nil {
 				break
@@ -558,7 +564,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if modelListRequest && resp.StatusCode == http.StatusOK {
-			filtered, err := h.filterModelList(resp.Body, poolIDs, append([]modelRule{userRule}, teamRules...)...)
+			filtered, err := h.filterModelList(resp.Body, poolIDs, linkedIDs, append([]modelRule{userRule}, teamRules...)...)
 			resp.Body.Close()
 			if err != nil {
 				log.Printf("proxy: failed to filter model list: %v", err)
@@ -693,7 +699,7 @@ const shareCacheTTL = 30 * time.Second
 // ruleShares returns the standing of the rule's group on every account of the
 // user's pools. On a database error it returns nothing, so the limit fails
 // open rather than locking users out.
-func (h *Handler) ruleShares(userID uint, rule weeklyshare.Rule, poolIDs []uint) []weeklyshare.AccountShare {
+func (h *Handler) ruleShares(userID uint, rule weeklyshare.Rule, poolIDs, linkedIDs []uint) []weeklyshare.AccountShare {
 	now := time.Now()
 	key := fmt.Sprintf("%d/%d/%v", userID, rule.TeamID, rule.Group)
 	h.shares.mu.Lock()
@@ -707,6 +713,7 @@ func (h *Handler) ruleShares(userID uint, rule weeklyshare.Rule, poolIDs []uint)
 		log.Printf("proxy: weekly share: failed to list accounts of user %d: %v", userID, err)
 		return nil
 	}
+	accountIDs = weeklyshare.MergeIDs(accountIDs, linkedIDs)
 	shares, err := weeklyshare.ForUsers(h.db, rule.Group, accountIDs, EstimateCostRow, now)
 	if err != nil {
 		log.Printf("proxy: weekly share: failed to compute for user %d: %v", userID, err)
@@ -739,7 +746,7 @@ func (h *Handler) teamModelRules(user *database.User) ([]modelRule, error) {
 // actually call: permitted by every rule (user, team), allowed by at least one
 // of their pools, and — for account-assigned Mythos models — assigned to an
 // account in a pool that allows them.
-func (h *Handler) filterModelList(body io.Reader, poolIDs []uint, rules ...modelRule) ([]byte, error) {
+func (h *Handler) filterModelList(body io.Reader, poolIDs, linkedIDs []uint, rules ...modelRule) ([]byte, error) {
 	var pools []database.Pool
 	if err := h.db.Select("id", "allowed_models").Where("id IN ?", poolIDs).Find(&pools).Error; err != nil {
 		return nil, err
@@ -750,6 +757,10 @@ func (h *Handler) filterModelList(body io.Reader, poolIDs []uint, rules ...model
 	}
 	for _, p := range pools {
 		poolRules[p.ID] = newModelRule(p.AllowedModels, "")
+	}
+	if len(linkedIDs) > 0 {
+		// Accounts linked to a team are not subject to any pool allowlist (pool 0).
+		poolRules[0] = modelRule{}
 	}
 
 	var assignments []struct {
@@ -762,6 +773,20 @@ func (h *Handler) filterModelList(body io.Reader, poolIDs []uint, rules ...model
 		Select("account_pools.pool_id AS pool_id, COALESCE(claude_accounts.mythos_models, '') AS mythos_models").
 		Scan(&assignments).Error; err != nil {
 		return nil, err
+	}
+	if len(linkedIDs) > 0 {
+		var linked []struct{ MythosModels string }
+		if err := h.db.Table("claude_accounts").
+			Where("id IN ? AND status IN ?", linkedIDs, []string{"active", "exhausted"}).
+			Select("COALESCE(mythos_models, '') AS mythos_models").Scan(&linked).Error; err != nil {
+			return nil, err
+		}
+		for _, l := range linked {
+			assignments = append(assignments, struct {
+				PoolID       uint
+				MythosModels string
+			}{0, l.MythosModels})
+		}
 	}
 	assigned := make(map[string]bool)
 	for _, a := range assignments {

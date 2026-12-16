@@ -10,7 +10,8 @@ import {
 
 const navGroups = [
   { items: [
-    { path: '/', label: 'Dashboard', icon: LayoutDashboard },
+    { path: '/quotas', label: 'Quotas', icon: Gauge },
+    { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   ]},
   { label: 'Management', items: [
     { path: '/users', label: 'Users', icon: Users },
@@ -20,7 +21,6 @@ const navGroups = [
   ]},
   { label: 'Monitoring', items: [
     { path: '/analytics', label: 'Analytics', icon: BarChart2 },
-    { path: '/quotas', label: 'Quotas', icon: Gauge },
     { path: '/logs', label: 'Logs', icon: ScrollText },
     { path: '/audit', label: 'Audit Log', icon: ClipboardList },
   ]},
@@ -59,7 +59,7 @@ export default function Layout({ admin, children }: LayoutProps) {
 
   const currentPage = navGroups
     .flatMap(g => g.items)
-    .find(i => i.path === '/' ? location.pathname === '/' : location.pathname.startsWith(i.path))
+    .find(i => location.pathname.startsWith(i.path))
 
   // Easter egg: 5 clicks on logo toggles comrade mode
   const [clickCount, setClickCount] = useState(0)

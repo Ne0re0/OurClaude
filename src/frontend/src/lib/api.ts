@@ -237,6 +237,8 @@ export const teamsApi = {
             post<Team>('/admin/teams', body),
   update: (id: number, body: Partial<{ name: string; monthly_budget_usd: number; monthly_token_quota: number; allowed_models: string; blocked_models: string; weekly_share_pct: number; weekly_share_split: boolean }>) =>
             put<Team>(`/admin/teams/${id}`, body),
+  get:          (id: number) => get<Team>(`/admin/teams/${id}`),
+  setAccounts:  (id: number, accountIds: number[]) => put<TeamLinkedAccount[]>(`/admin/teams/${id}/accounts`, { account_ids: accountIds }),
   weeklyShare:  (id: number) => get<TeamWeeklyShare>(`/admin/teams/${id}/weekly-share`),
   delete: (id: number) => del(`/admin/teams/${id}`),
   addMembers:   (id: number, userIds: number[]) => post<Team>(`/admin/teams/${id}/members`, { user_ids: userIds }),
@@ -257,6 +259,18 @@ export const quotasApi = {
   account:   (id: number) => get<AccountQuotaData>(`/admin/accounts/${id}/quota`),
   pool:      (id: number) => get<PoolQuotaAgg>(`/admin/pools/${id}/quotas`),
   refresh:   () => post<{ message: string }>('/admin/quotas/refresh'),
+  consumers: () => get<AccountConsumption[]>('/admin/quotas/consumers'),
+}
+
+export interface QuotaConsumer { user_id: number; name: string; used_pct: number }
+export interface TeamConsumption { team_id: number; name: string; used_pct: number; members: QuotaConsumer[] }
+export interface AccountConsumption {
+  account_id: number
+  known: boolean
+  weekly_pct: number
+  resets_at?: string
+  teams: TeamConsumption[]
+  no_team: QuotaConsumer[]
 }
 
 export interface AccountQuotaData {
@@ -596,8 +610,11 @@ export interface Team {
   weekly_share_pct: number
   weekly_share_split: boolean
   member_count: number
+  accounts?: TeamLinkedAccount[] // only on the detail endpoint
   created_at: string
 }
+
+export interface TeamLinkedAccount { id: number; name: string; status: string }
 
 export interface MCPServerConfig {
   id: number

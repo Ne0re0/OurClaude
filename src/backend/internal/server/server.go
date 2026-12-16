@@ -174,6 +174,7 @@ func (s *Server) SetupAdminRouter() http.Handler {
 		r.Post("/api/admin/teams/{id}/members", teamsH.AddMembers)
 		r.Delete("/api/admin/teams/{id}/members/{userId}", teamsH.RemoveMember)
 		r.Get("/api/admin/teams/{id}/weekly-share", teamsH.WeeklyShare)
+		r.Put("/api/admin/teams/{id}/accounts", teamsH.SetAccounts)
 
 		// Accounts
 		accountsH := handlers.NewAccountsHandler(s.db, s.enc, s.oauth, s.poolMgr, s.cfg)
@@ -193,6 +194,7 @@ func (s *Server) SetupAdminRouter() http.Handler {
 		r.Delete("/api/admin/accounts/{id}/pool", accountsH.Unlink)
 		r.Get("/api/admin/accounts/{id}/quota", accountsH.Quota)
 		r.Get("/api/admin/quotas", accountsH.AllQuotas)
+		r.Get("/api/admin/quotas/consumers", accountsH.QuotaConsumers)
 		r.Post("/api/admin/quotas/refresh", func(w http.ResponseWriter, r *http.Request) {
 			s.quotaPoller.PollNow()
 			w.Header().Set("Content-Type", "application/json")

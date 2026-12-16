@@ -33,7 +33,7 @@ func TestFilterModelListUsesAccountsInUsersPools(t *testing.T) {
 	}
 	h := &Handler{db: db}
 	input := `{"type":"list","data":[{"id":"claude-mythos-5-1"},{"id":"claude-mythos-5-2"},{"id":"claude-opus-5-5"}],"has_more":false}`
-	output, err := h.filterModelList(strings.NewReader(input), []uint{1})
+	output, err := h.filterModelList(strings.NewReader(input), []uint{1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestFilterModelListAddsAssignedMythosMissingUpstream(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &Handler{db: db}
-	output, err := h.filterModelList(strings.NewReader(`{"type":"list","data":[{"id":"claude-opus-5-5"}],"has_more":false}`), []uint{1})
+	output, err := h.filterModelList(strings.NewReader(`{"type":"list","data":[{"id":"claude-opus-5-5"}],"has_more":false}`), []uint{1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestFilterModelListAppliesAllowlists(t *testing.T) {
 		{"blocklist wins over allowlist", []uint{3}, "claude-opus-5-5", "", "", "", "claude-opus-5-5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			output, err := h.filterModelList(strings.NewReader(input), tc.pools, newModelRule(tc.userAllowed, tc.userBlocked), newModelRule(tc.teamAllowed, tc.teamBlocked))
+			output, err := h.filterModelList(strings.NewReader(input), tc.pools, nil, newModelRule(tc.userAllowed, tc.userBlocked), newModelRule(tc.teamAllowed, tc.teamBlocked))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,7 +161,7 @@ func TestFilterModelListAppliesAllowlists(t *testing.T) {
 	}
 
 	// An empty result must not keep pointing at filtered-out models.
-	output, err := h.filterModelList(strings.NewReader(input), []uint{1}, newModelRule("claude-haiku-5-5", ""))
+	output, err := h.filterModelList(strings.NewReader(input), []uint{1}, nil, newModelRule("claude-haiku-5-5", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestFilterModelListHidesAssignedMythosOutsideUserAllowlist(t *testing.T) {
 	}
 	h := &Handler{db: db}
 	// Upstream omits Mythos: the synthetic entry must respect the allowlist too.
-	output, err := h.filterModelList(strings.NewReader(`{"type":"list","data":[{"id":"claude-opus-5-5"}],"has_more":false}`), []uint{1}, newModelRule("claude-opus-5-5", ""))
+	output, err := h.filterModelList(strings.NewReader(`{"type":"list","data":[{"id":"claude-opus-5-5"}],"has_more":false}`), []uint{1}, nil, newModelRule("claude-opus-5-5", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestFilterModelListTeamBlocksAssignedMythos(t *testing.T) {
 	h := &Handler{db: db}
 	const input = `{"type":"list","data":[{"id":"claude-mythos-5-2"},{"id":"claude-fable-5-2"},{"id":"claude-opus-5-5"}],"has_more":false}`
 	// Upstream lists Mythos 5.2 and omits 5.1: neither may come back, listed or synthesized.
-	output, err := h.filterModelList(strings.NewReader(input), []uint{1}, modelRule{}, newModelRule("", "claude-mythos-*,claude-fable-*"))
+	output, err := h.filterModelList(strings.NewReader(input), []uint{1}, nil, modelRule{}, newModelRule("", "claude-mythos-*,claude-fable-*"))
 	if err != nil {
 		t.Fatal(err)
 	}

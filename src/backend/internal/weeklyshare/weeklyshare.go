@@ -53,6 +53,32 @@ func AccountIDsInPools(db *gorm.DB, poolIDs []uint) ([]uint, error) {
 	return ids, err
 }
 
+// AccountIDsForUserTeams lists the accounts linked to any team of the user.
+func AccountIDsForUserTeams(db *gorm.DB, userID uint) ([]uint, error) {
+	var ids []uint
+	err := db.Table("team_accounts").
+		Joins("JOIN user_teams ON user_teams.team_id = team_accounts.team_id").
+		Joins("JOIN claude_accounts ON claude_accounts.id = team_accounts.account_id").
+		Where("user_teams.user_id = ?", userID).
+		Distinct().Pluck("team_accounts.account_id", &ids).Error
+	return ids, err
+}
+
+// MergeIDs returns the union of two ID lists without duplicates.
+func MergeIDs(a, b []uint) []uint {
+	seen := make(map[uint]struct{}, len(a)+len(b))
+	out := make([]uint, 0, len(a)+len(b))
+	for _, list := range [][]uint{a, b} {
+		for _, id := range list {
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
 // ForUser computes the user's share on each of the given accounts.
 func ForUser(db *gorm.DB, userID uint, accountIDs []uint, cost CostFunc, now time.Time) ([]AccountShare, error) {
 	return ForUsers(db, []uint{userID}, accountIDs, cost, now)

@@ -58,6 +58,7 @@ var routeDescriptions = map[string]string{
 	"DELETE /api/admin/teams/{id}":                  "Delete a team",
 	"POST /api/admin/teams/{id}/members":            "Add users to a team",
 	"DELETE /api/admin/teams/{id}/members/{userId}": "Remove a user from a team",
+	"PUT /api/admin/teams/{id}/accounts":            "Replace the Claude accounts linked to a team",
 	"GET /api/admin/teams/{id}/weekly-share":        "Weekly quota share used by a team and its members",
 	// Accounts
 	"GET /api/admin/accounts":                      "List all Claude accounts",
@@ -74,6 +75,7 @@ var routeDescriptions = map[string]string{
 	"GET /api/admin/accounts/{id}/credentials":     "Get decrypted account credentials",
 	"DELETE /api/admin/accounts/{id}/pool":         "Unlink account from pool(s)",
 	"GET /api/admin/accounts/{id}/quota":           "Check Claude.ai quota for account",
+	"GET /api/admin/quotas/consumers":              "Per-account weekly consumption grouped by team",
 	// Stats
 	"GET /api/admin/stats/overview":     "Dashboard overview statistics",
 	"GET /api/admin/stats/usage":        "Paginated usage logs with filters",

@@ -247,6 +247,37 @@ func (m *Manager) GetAccountForUserExcludingModel(poolIDs []uint, excluded map[u
 	return nil, ErrNoActiveAccounts
 }
 
+// GetAccountForUserWithLinked prefers the accounts linked to the user's teams
+// (active ones only, so an exhausted dedicated account hands over to the pools)
+// and falls back to the user's pools.
+func (m *Manager) GetAccountForUserWithLinked(poolIDs, linkedIDs []uint, excluded map[uint]struct{}, model string) (*database.ClaudeAccount, error) {
+	if len(linkedIDs) > 0 {
+		account, err := m.getLinkedAccount(linkedIDs, excluded, model)
+		if err == nil {
+			return account, nil
+		}
+		if !errors.Is(err, ErrNoActiveAccounts) {
+			return nil, err
+		}
+	}
+	return m.GetAccountForUserExcludingModel(poolIDs, excluded, model)
+}
+
+func (m *Manager) getLinkedAccount(ids []uint, excluded map[uint]struct{}, model string) (*database.ClaudeAccount, error) {
+	var accounts []database.ClaudeAccount
+	if err := m.db.Where("id IN ? AND status = ?", ids, "active").Find(&accounts).Error; err != nil {
+		return nil, err
+	}
+	accounts = filterForModel(filterExcluded(accounts, excluded), model)
+	if oauth := filterByTypeAndStatus(accounts, "oauth", "active"); len(oauth) > 0 {
+		return m.scoredPick(oauth)
+	}
+	if keys := filterByTypeAndStatus(accounts, "apikey", "active"); len(keys) > 0 {
+		return m.pickAndValidate(0, keys)
+	}
+	return nil, ErrNoActiveAccounts
+}
+
 // GetAccountForPool returns the next active account for the given pool.
 // Priority: active OAuth → active API keys (fallback) → exhausted OAuth (last resort).
 func (m *Manager) GetAccountForPool(poolID uint) (*database.ClaudeAccount, error) {

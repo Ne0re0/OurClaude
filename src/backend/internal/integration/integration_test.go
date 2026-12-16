@@ -1271,3 +1271,199 @@ func TestTeamWeeklyShare(t *testing.T) {
 		t.Errorf("user stats team_shares: %+v", stats.TeamShares)
 	}
 }
+
+func TestQuotaConsumersEndpoint(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "consumers.db")
+	ts, cfg := setupServerWithUpstream(t, dbPath, "http://127.0.0.1:1")
+	cookies := login(t, ts)
+	db, err := database.New("sqlite", dbPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := decode[struct {
+		ID uint `json:"id"`
+	}](t, postJSON(t, ts, "/api/admin/pools", map[string]string{"name": "Pool"}, cookies), http.StatusCreated)
+	team := decode[struct {
+		ID uint `json:"id"`
+	}](t, postJSON(t, ts, "/api/admin/teams", map[string]string{"name": "Crew"}, cookies), http.StatusCreated)
+	alice := decode[userJSON](t, postJSON(t, ts, "/api/admin/users", map[string]interface{}{"name": "alice", "pool_ids": []uint{pool.ID}, "team_ids": []uint{team.ID}}, cookies), http.StatusCreated)
+	bob := decode[userJSON](t, postJSON(t, ts, "/api/admin/users", map[string]interface{}{"name": "bob", "pool_ids": []uint{pool.ID}}, cookies), http.StatusCreated)
+
+	enc := crypto.NewEncryptor(cfg.EncryptionKey)
+	now := time.Now()
+	token, _ := enc.Encrypt("tok")
+	for _, row := range []any{
+		&database.ClaudeAccount{ID: 1, Name: "A", AccessToken: token, RefreshToken: token, RefreshTokenHash: "h", ExpiresAt: now.Add(24 * time.Hour), AccountType: "oauth", Status: "active"},
+		&database.AccountQuota{AccountID: 1, SevenDayPct: 40, SevenDayResets: now.Add(72 * time.Hour).Format(time.RFC3339)},
+		&database.UsageLog{UserID: alice.ID, AccountID: 1, Model: "claude-sonnet-5-5", InputTokens: 300, CreatedAt: now.Add(-time.Hour)},
+		&database.UsageLog{UserID: bob.ID, AccountID: 1, Model: "claude-sonnet-5-5", InputTokens: 100, CreatedAt: now.Add(-time.Hour)},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %T: %v", row, err)
+		}
+	}
+
+	type consumer struct {
+		Name    string  `json:"name"`
+		UsedPct float64 `json:"used_pct"`
+	}
+	type out struct {
+		AccountID uint `json:"account_id"`
+		Known     bool `json:"known"`
+		Teams     []struct {
+			Name    string     `json:"name"`
+			UsedPct float64    `json:"used_pct"`
+			Members []consumer `json:"members"`
+		} `json:"teams"`
+		NoTeam []consumer `json:"no_team"`
+	}
+	got := decode[[]out](t, getJSON(t, ts, "/api/admin/quotas/consumers", cookies), http.StatusOK)
+	if len(got) != 1 || !got[0].Known || len(got[0].Teams) != 1 || got[0].Teams[0].Name != "Crew" {
+		t.Fatalf("unexpected payload: %+v", got)
+	}
+	if p := got[0].Teams[0].UsedPct; p < 29 || p > 31 { // 75% of 40 points
+		t.Fatalf("team points = %v, want ~30", p)
+	}
+	if len(got[0].NoTeam) != 1 || got[0].NoTeam[0].Name != "bob" {
+		t.Fatalf("no-team = %+v, want bob", got[0].NoTeam)
+	}
+	if r := getJSON(t, ts, "/api/admin/quotas/consumers", nil); r.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d", r.StatusCode)
+	}
+}
+
+func TestTeamLinkedAccount(t *testing.T) {
+	var mu sync.Mutex
+	var served []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		served = append(served, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	lastServed := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(served) == 0 {
+			return ""
+		}
+		return served[len(served)-1]
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "linked.db")
+	ts, cfg := setupServerWithUpstream(t, dbPath, upstream.URL)
+	cookies := login(t, ts)
+	db, err := database.New("sqlite", dbPath, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := crypto.NewEncryptor(cfg.EncryptionKey)
+	now := time.Now()
+	pool := decode[struct {
+		ID uint `json:"id"`
+	}](t, postJSON(t, ts, "/api/admin/pools", map[string]string{"name": "Pool"}, cookies), http.StatusCreated)
+	// Account 1 sits in the pool, account 2 is dedicated to the team.
+	for _, a := range []struct {
+		id   uint
+		name string
+	}{{1, "pooled"}, {2, "dedicated"}} {
+		token, _ := enc.Encrypt("token-" + a.name)
+		if err := db.Create(&database.ClaudeAccount{ID: a.id, Name: a.name, AccessToken: token, RefreshToken: token, RefreshTokenHash: "h" + a.name, ExpiresAt: now.Add(24 * time.Hour), AccountType: "oauth", Status: "active"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&database.AccountPool{AccountID: 1, PoolID: pool.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	team := decode[struct {
+		ID uint `json:"id"`
+	}](t, postJSON(t, ts, "/api/admin/teams", map[string]string{"name": "Crew"}, cookies), http.StatusCreated)
+	withPool := decode[userJSON](t, postJSON(t, ts, "/api/admin/users", map[string]interface{}{"name": "with-pool", "pool_ids": []uint{pool.ID}, "team_ids": []uint{team.ID}}, cookies), http.StatusCreated)
+	noPool := decode[userJSON](t, postJSON(t, ts, "/api/admin/users", map[string]interface{}{"name": "no-pool", "team_ids": []uint{team.ID}}, cookies), http.StatusCreated)
+	outsider := decode[userJSON](t, postJSON(t, ts, "/api/admin/users", map[string]interface{}{"name": "outsider", "pool_ids": []uint{pool.ID}}, cookies), http.StatusCreated)
+
+	send := func(u userJSON) int {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/proxy/v1/messages", strings.NewReader(`{"model":"claude-sonnet-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("x-api-key", u.APIToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// Nothing linked yet: a user without a pool cannot be served.
+	if code := send(noPool); code != http.StatusServiceUnavailable {
+		t.Fatalf("unlinked pool-less user = %d, want 503", code)
+	}
+
+	// Link the dedicated account to the team.
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/admin/teams/"+strconv.Itoa(int(team.ID))+"/accounts", strings.NewReader(`{"account_ids":[2]}`))
+	req.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("link accounts: %v %v", err, resp)
+	}
+	resp.Body.Close()
+
+	detail := decode[struct {
+		Accounts []struct {
+			ID   uint   `json:"id"`
+			Name string `json:"name"`
+		} `json:"accounts"`
+	}](t, getJSON(t, ts, "/api/admin/teams/"+strconv.Itoa(int(team.ID)), cookies), http.StatusOK)
+	if len(detail.Accounts) != 1 || detail.Accounts[0].Name != "dedicated" {
+		t.Fatalf("team detail accounts = %+v", detail.Accounts)
+	}
+
+	if code := send(noPool); code != http.StatusOK || lastServed() != "token-dedicated" {
+		t.Fatalf("pool-less member: status %d served by %q, want 200 via dedicated", code, lastServed())
+	}
+	if code := send(withPool); code != http.StatusOK || lastServed() != "token-dedicated" {
+		t.Fatalf("member with pool: status %d served by %q, want the dedicated account first", code, lastServed())
+	}
+	if code := send(outsider); code != http.StatusOK || lastServed() != "token-pooled" {
+		t.Fatalf("outsider: status %d served by %q, want the pooled account", code, lastServed())
+	}
+
+	// Dedicated account exhausted: members fall back to their pools.
+	if err := db.Model(&database.ClaudeAccount{}).Where("id = 2").Update("status", "exhausted").Error; err != nil {
+		t.Fatal(err)
+	}
+	if code := send(withPool); code != http.StatusOK || lastServed() != "token-pooled" {
+		t.Fatalf("exhausted dedicated: status %d served by %q, want fallback to pool", code, lastServed())
+	}
+	if err := db.Model(&database.ClaudeAccount{}).Where("id = 2").Update("status", "active").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Unlinking restores the old behaviour.
+	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/admin/teams/"+strconv.Itoa(int(team.ID))+"/accounts", strings.NewReader(`{"account_ids":[]}`))
+	req.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if code := send(noPool); code != http.StatusServiceUnavailable {
+		t.Fatalf("after unlink = %d, want 503", code)
+	}
+	// Unknown account ids are rejected.
+	req, _ = http.NewRequest(http.MethodPut, ts.URL+"/api/admin/teams/"+strconv.Itoa(int(team.ID))+"/accounts", strings.NewReader(`{"account_ids":[999]}`))
+	req.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unknown account = %d, want 400", resp.StatusCode)
+	}
+}

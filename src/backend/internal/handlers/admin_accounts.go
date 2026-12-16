@@ -16,6 +16,8 @@ import (
 	"claude-proxy/internal/database"
 	"claude-proxy/internal/oauth"
 	"claude-proxy/internal/pool"
+	"claude-proxy/internal/proxy"
+	"claude-proxy/internal/weeklyshare"
 
 	"gorm.io/gorm"
 )
@@ -338,6 +340,7 @@ func (h *AccountsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.db.Where("account_id = ?", id).Delete(&database.AccountPool{})
+	h.db.Where("account_id = ?", id).Delete(&database.TeamAccount{})
 	if err := h.db.Delete(&database.ClaudeAccount{}, id).Error; err != nil {
 		writeJSON(w, http.StatusInternalServerError, errResp("failed to delete account"))
 		return
@@ -715,6 +718,23 @@ func (h *AccountsHandler) AllQuotas(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, result)
+}
+
+// GET /api/admin/quotas/consumers — who consumed each OAuth account's current
+// weekly window, grouped by team (estimated from the usage that went through
+// the proxy; see the weeklyshare package).
+func (h *AccountsHandler) QuotaConsumers(w http.ResponseWriter, r *http.Request) {
+	var accountIDs []uint
+	if err := h.db.Model(&database.ClaudeAccount{}).Where("account_type = ?", "oauth").Order("id").Pluck("id", &accountIDs).Error; err != nil {
+		writeJSON(w, http.StatusInternalServerError, errResp("failed to list accounts"))
+		return
+	}
+	consumption, err := weeklyshare.Consumption(h.db, accountIDs, proxy.EstimateCostRow, time.Now())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errResp("failed to compute consumption"))
+		return
+	}
+	writeJSON(w, http.StatusOK, consumption)
 }
 
 // POST /api/admin/accounts/{id}/toggle — toggle active/disabled status

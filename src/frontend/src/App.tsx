@@ -92,7 +92,8 @@ function PrivateRoutes() {
     <ErrorBoundary>
       <Layout admin={data}>
         <Routes>
-          <Route path="/"          element={<Dashboard />} />
+          <Route path="/"          element={<Navigate to="/quotas" replace />} />
+          <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/users"     element={<Users />} />
           <Route path="/pools"     element={<Pools />} />
           <Route path="/pools/:id" element={<PoolDetail />} />

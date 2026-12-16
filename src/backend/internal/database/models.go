@@ -195,6 +195,14 @@ type UserTeam struct {
 	TeamID uint `gorm:"not null;index;uniqueIndex:user_team_unique" json:"team_id"`
 }
 
+// TeamAccount links a team to Claude accounts its members may use on top of
+// their pools; those accounts are tried first for the team's members.
+type TeamAccount struct {
+	ID        uint `gorm:"primarykey" json:"id"`
+	TeamID    uint `gorm:"not null;index;uniqueIndex:team_account_unique" json:"team_id"`
+	AccountID uint `gorm:"not null;index;uniqueIndex:team_account_unique" json:"account_id"`
+}
+
 // InvitePool is a many-to-many join between invites and pools.
 type InvitePool struct {
 	ID       uint  `gorm:"primarykey" json:"id"`
@@ -214,16 +222,24 @@ type SetupToken struct {
 }
 
 type Team struct {
-	ID                uint      `gorm:"primarykey" json:"id"`
-	Name              string    `gorm:"size:191;uniqueIndex;not null" json:"name"`
-	MonthlyBudgetUSD  float64   `gorm:"default:0" json:"monthly_budget_usd"`
-	MonthlyTokenQuota int       `gorm:"default:0" json:"monthly_token_quota"`
-	AllowedModels     string    `json:"allowed_models"`                          // comma-separated, empty = all; '*' wildcard
-	BlockedModels     string    `json:"blocked_models"`                          // comma-separated, always denied; '*' wildcard
-	WeeklySharePct    int       `gorm:"default:0" json:"weekly_share_pct"`       // max % of each account's weekly quota for the team, 0 = unlimited
-	WeeklyShareSplit  bool      `gorm:"default:false" json:"weekly_share_split"` // true: the team's share is divided equally between its members
-	CreatedAt         time.Time `json:"created_at"`
-	MemberCount       int64     `gorm:"-" json:"member_count"`
+	ID                uint                `gorm:"primarykey" json:"id"`
+	Name              string              `gorm:"size:191;uniqueIndex;not null" json:"name"`
+	MonthlyBudgetUSD  float64             `gorm:"default:0" json:"monthly_budget_usd"`
+	MonthlyTokenQuota int                 `gorm:"default:0" json:"monthly_token_quota"`
+	AllowedModels     string              `json:"allowed_models"`                          // comma-separated, empty = all; '*' wildcard
+	BlockedModels     string              `json:"blocked_models"`                          // comma-separated, always denied; '*' wildcard
+	WeeklySharePct    int                 `gorm:"default:0" json:"weekly_share_pct"`       // max % of each account's weekly quota for the team, 0 = unlimited
+	WeeklyShareSplit  bool                `gorm:"default:false" json:"weekly_share_split"` // true: the team's share is divided equally between its members
+	CreatedAt         time.Time           `json:"created_at"`
+	MemberCount       int64               `gorm:"-" json:"member_count"`
+	Accounts          []TeamLinkedAccount `gorm:"-" json:"accounts"` // linked Claude accounts (detail view)
+}
+
+// TeamLinkedAccount is the summary of a Claude account linked to a team.
+type TeamLinkedAccount struct {
+	ID     uint   `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
 }
 
 type MCPServer struct {

@@ -53,6 +53,7 @@ func (h *TeamsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.db.Model(&database.UserTeam{}).Where("team_id = ?", team.ID).Count(&team.MemberCount)
+	team.Accounts = h.linkedAccounts(team.ID)
 	writeJSON(w, http.StatusOK, team)
 }
 
@@ -167,6 +168,9 @@ func (h *TeamsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		if err := tx.Where("team_id = ?", id).Delete(&database.UserTeam{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("team_id = ?", id).Delete(&database.TeamAccount{}).Error; err != nil {
+			return err
+		}
 		return tx.Delete(&database.Team{}, id).Error
 	})
 	if err != nil {
@@ -175,6 +179,65 @@ func (h *TeamsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	logAudit(h.db, r, "delete_team", "team:"+team.Name, "")
 	writeJSON(w, http.StatusOK, map[string]string{"message": "team deleted"})
+}
+
+// linkedAccounts lists the Claude accounts linked to the team.
+func (h *TeamsHandler) linkedAccounts(teamID uint) []database.TeamLinkedAccount {
+	accounts := []database.TeamLinkedAccount{}
+	h.db.Table("claude_accounts").
+		Joins("JOIN team_accounts ON team_accounts.account_id = claude_accounts.id").
+		Where("team_accounts.team_id = ?", teamID).
+		Select("claude_accounts.id, claude_accounts.name, claude_accounts.status").
+		Order("claude_accounts.id").Scan(&accounts)
+	return accounts
+}
+
+// SetAccounts replaces the set of Claude accounts linked to the team. Members
+// can use them on top of their pools and they are tried first.
+func (h *TeamsHandler) SetAccounts(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, errResp("invalid id"))
+		return
+	}
+	var req struct {
+		AccountIDs []uint `json:"account_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AccountIDs == nil {
+		writeJSON(w, http.StatusBadRequest, errResp("account_ids is required"))
+		return
+	}
+	var team database.Team
+	if err := h.db.First(&team, id).Error; err != nil {
+		writeJSON(w, http.StatusNotFound, errResp("team not found"))
+		return
+	}
+	wanted := uniqueIDs(req.AccountIDs)
+	var found int64
+	if len(wanted) > 0 {
+		h.db.Model(&database.ClaudeAccount{}).Where("id IN ?", req.AccountIDs).Count(&found)
+	}
+	if int(found) != len(wanted) {
+		writeJSON(w, http.StatusBadRequest, errResp("unknown account in account_ids"))
+		return
+	}
+	err = h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("team_id = ?", team.ID).Delete(&database.TeamAccount{}).Error; err != nil {
+			return err
+		}
+		for accountID := range wanted {
+			if err := tx.Create(&database.TeamAccount{TeamID: team.ID, AccountID: accountID}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, errResp("failed to link accounts"))
+		return
+	}
+	logAudit(h.db, r, "link_team_accounts", "team:"+team.Name, strconv.Itoa(len(wanted))+" account(s)")
+	writeJSON(w, http.StatusOK, h.linkedAccounts(team.ID))
 }
 
 // AddMembers adds the given users to the team; their other teams are kept.
@@ -302,6 +365,9 @@ func (h *TeamsHandler) WeeklyShare(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, errResp("failed to list accounts"))
 		return
+	}
+	for _, a := range h.linkedAccounts(team.ID) {
+		accountIDs = weeklyshare.MergeIDs(accountIDs, []uint{a.ID})
 	}
 	now := time.Now()
 	teamShares, err := weeklyshare.ForUsers(h.db, memberIDs, accountIDs, proxy.EstimateCostRow, now)
