@@ -53,7 +53,8 @@ type User struct {
 	DailyTokenQuota   int        `gorm:"default:0" json:"daily_token_quota"`   // 0 = unlimited
 	MonthlyTokenQuota int        `gorm:"default:0" json:"monthly_token_quota"` // 0 = unlimited
 	MonthlyBudgetUSD  float64    `gorm:"default:0" json:"monthly_budget_usd"`  // 0 = unlimited
-	AllowedModels     string     `json:"allowed_models"`                       // comma-separated, empty = all
+	AllowedModels     string     `json:"allowed_models"`                       // comma-separated, empty = all; '*' wildcard
+	BlockedModels     string     `json:"blocked_models"`                       // comma-separated, always denied; '*' wildcard
 	IPWhitelist       string     `json:"ip_whitelist"`                         // comma-separated CIDRs, empty = all
 	ExtraHeaders      string     `json:"extra_headers"`                        // JSON map injected into upstream requests
 	TeamID            *uint      `gorm:"index" json:"team_id,omitempty"`
@@ -209,7 +210,10 @@ type Team struct {
 	Name              string    `gorm:"size:191;uniqueIndex;not null" json:"name"`
 	MonthlyBudgetUSD  float64   `gorm:"default:0" json:"monthly_budget_usd"`
 	MonthlyTokenQuota int       `gorm:"default:0" json:"monthly_token_quota"`
+	AllowedModels     string    `json:"allowed_models"` // comma-separated, empty = all; '*' wildcard
+	BlockedModels     string    `json:"blocked_models"` // comma-separated, always denied; '*' wildcard
 	CreatedAt         time.Time `json:"created_at"`
+	MemberCount       int64     `gorm:"-" json:"member_count"`
 }
 
 type MCPServer struct {

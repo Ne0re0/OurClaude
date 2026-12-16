@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { teamsApi, usersApi, Team, User } from '../lib/api'
-import { ArrowLeft, Users, Pencil, Trash2, DollarSign, Hash } from 'lucide-react'
+import { ArrowLeft, Users, Pencil, Trash2, DollarSign, Hash, ShieldBan, UserPlus, UserMinus } from 'lucide-react'
 import { useToast } from './ToastProvider'
+import { ModelRulesFields, ModelChips, MODEL_PRESETS, hasPattern, togglePattern, parseModels } from './ModelRules'
 
 function fmtTokens(n: number) {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
@@ -15,6 +16,8 @@ function TeamModal({ team, onClose }: { team: Team; onClose: () => void }) {
   const [name, setName] = useState(team.name)
   const [budget, setBudget] = useState(String(team.monthly_budget_usd))
   const [quota, setQuota] = useState(String(team.monthly_token_quota))
+  const [allowed, setAllowed] = useState(team.allowed_models ?? '')
+  const [blocked, setBlocked] = useState(team.blocked_models ?? '')
   const [error, setError] = useState('')
   const qc = useQueryClient()
 
@@ -23,6 +26,8 @@ function TeamModal({ team, onClose }: { team: Team; onClose: () => void }) {
       name,
       ...(budget ? { monthly_budget_usd: Number(budget) } : {}),
       ...(quota ? { monthly_token_quota: Number(quota) } : {}),
+      allowed_models: allowed,
+      blocked_models: blocked,
     }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['teams'] }); qc.invalidateQueries({ queryKey: ['team', team.id] }); onClose() },
     onError: (e: Error) => setError(e.message),
@@ -56,6 +61,7 @@ function TeamModal({ team, onClose }: { team: Team; onClose: () => void }) {
               />
             </div>
           </div>
+          <ModelRulesFields allowed={allowed} blocked={blocked} onAllowed={setAllowed} onBlocked={setBlocked} />
           {error && <p className="text-sm text-red-600">{error}</p>}
         </div>
         <div className="flex gap-3 mt-6">
@@ -104,6 +110,7 @@ export default function TeamDetail() {
 
   const [showEdit, setShowEdit] = useState(false)
   const [showDelete, setShowDelete] = useState(false)
+  const [toAdd, setToAdd] = useState<number[]>([])
 
   const { data: teams = [], isLoading: teamsLoading } = useQuery({
     queryKey: ['teams'],
@@ -118,6 +125,31 @@ export default function TeamDetail() {
 
   const team = teams.find((t: Team) => t.id === teamId)
   const members = allUsers.filter((u: User) => u.team_id === teamId)
+  const candidates = allUsers.filter((u: User) => u.team_id !== teamId)
+  const teamName = (tid?: number) => teams.find((t: Team) => t.id === tid)?.name
+
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['teams'] })
+    qc.invalidateQueries({ queryKey: ['users'] })
+  }
+
+  const blockMutation = useMutation({
+    mutationFn: (blocked: string) => teamsApi.update(teamId, { blocked_models: blocked }),
+    onSuccess: () => { refresh(); toast('Model rules updated', true) },
+    onError: (e: Error) => toast(e.message, false),
+  })
+
+  const addMutation = useMutation({
+    mutationFn: (ids: number[]) => teamsApi.addMembers(teamId, ids),
+    onSuccess: (_t, ids) => { refresh(); setToAdd([]); toast(`${ids.length} member${ids.length !== 1 ? 's' : ''} added`, true) },
+    onError: (e: Error) => toast(e.message, false),
+  })
+
+  const removeMutation = useMutation({
+    mutationFn: (userId: number) => teamsApi.removeMember(teamId, userId),
+    onSuccess: () => { refresh(); toast('Member removed', true) },
+    onError: (e: Error) => toast(e.message, false),
+  })
 
   const deleteMutation = useMutation({
     mutationFn: () => teamsApi.delete(teamId),
@@ -202,6 +234,51 @@ export default function TeamDetail() {
         </div>
       </div>
 
+      {/* Model access */}
+      <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 space-y-4">
+        <div className="flex items-center justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-2">
+            <ShieldBan className="w-4 h-4 text-gray-500 dark:text-gray-400" />
+            <h2 className="font-semibold text-gray-900 dark:text-white text-sm">Model access</h2>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {MODEL_PRESETS.map(p => {
+              const on = hasPattern(team.blocked_models, p.pattern)
+              return (
+                <button
+                  key={p.pattern} aria-pressed={on} disabled={blockMutation.isPending}
+                  onClick={() => blockMutation.mutate(togglePattern(team.blocked_models, p.pattern))}
+                  className={`px-3 py-1.5 text-sm rounded-lg border disabled:opacity-50 ${on
+                    ? 'bg-red-500 border-red-500 text-white hover:bg-red-600'
+                    : 'border-gray-300 text-gray-600 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700'}`}
+                >
+                  {on ? `${p.label} blocked — restore` : `Block ${p.label}`}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+        {parseModels(team.allowed_models).length === 0 && parseModels(team.blocked_models).length === 0 ? (
+          <p className="text-sm text-gray-500 dark:text-gray-400">No restriction: members can use every model their own settings and pools allow.</p>
+        ) : (
+          <div className="space-y-3">
+            {parseModels(team.allowed_models).length > 0 && (
+              <div>
+                <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase mb-1.5">Only these models</p>
+                <ModelChips list={team.allowed_models} tone="allow" />
+              </div>
+            )}
+            {parseModels(team.blocked_models).length > 0 && (
+              <div>
+                <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase mb-1.5">Blocked</p>
+                <ModelChips list={team.blocked_models} tone="block" />
+              </div>
+            )}
+          </div>
+        )}
+        <p className="text-xs text-gray-400 dark:text-gray-500">Applies to every member immediately, on top of their own rules. Use Edit for a custom list.</p>
+      </div>
+
       {/* Members */}
       <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 overflow-hidden">
         <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-700 flex items-center gap-2">
@@ -209,6 +286,39 @@ export default function TeamDetail() {
           <h2 className="font-semibold text-gray-900 dark:text-white text-sm">
             {usersLoading ? '...' : members.length} Member{members.length !== 1 ? 's' : ''}
           </h2>
+        </div>
+        <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-700">
+          <p className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase mb-2">Add members</p>
+          {candidates.length === 0 ? (
+            <p className="text-sm text-gray-400 dark:text-gray-500">Every user is already in this team.</p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {candidates.map((u: User) => {
+                const picked = toAdd.includes(u.id)
+                const from = teamName(u.team_id)
+                return (
+                  <button
+                    key={u.id} aria-pressed={picked}
+                    onClick={() => setToAdd(picked ? toAdd.filter(x => x !== u.id) : [...toAdd, u.id])}
+                    title={from ? `Currently in ${from} — will move here` : undefined}
+                    className={`text-sm px-3 py-1 rounded-full border ${picked
+                      ? 'bg-brand-500 border-brand-500 text-white'
+                      : 'border-gray-300 text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700'}`}
+                  >
+                    {u.name}{from && <span className={`ml-1 text-xs ${picked ? 'text-white/80' : 'text-gray-400'}`}>({from})</span>}
+                  </button>
+                )
+              })}
+              <button
+                onClick={() => addMutation.mutate(toAdd)}
+                disabled={toAdd.length === 0 || addMutation.isPending}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-brand-500 text-white rounded-lg text-sm hover:bg-brand-600 disabled:opacity-50"
+              >
+                <UserPlus className="w-4 h-4" />
+                {toAdd.length > 0 ? `Add ${toAdd.length}` : 'Add'}
+              </button>
+            </div>
+          )}
         </div>
         {members.length === 0 ? (
           <div className="px-5 py-8 text-center text-gray-400 dark:text-gray-500 text-sm">No members in this team.</div>
@@ -221,12 +331,15 @@ export default function TeamDetail() {
                 <th className="px-5 py-2.5 text-left">Daily Quota</th>
                 <th className="px-5 py-2.5 text-left">Monthly Quota</th>
                 <th className="px-5 py-2.5 text-left">Created</th>
+                <th className="px-5 py-2.5 text-right">Remove</th>
               </tr>
             </thead>
             <tbody>
               {members.map((u: User) => (
                 <tr key={u.id} className="border-b border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800">
-                  <td className="px-5 py-3 font-medium text-gray-900 dark:text-white">{u.name}</td>
+                  <td className="px-5 py-3 font-medium text-gray-900 dark:text-white">
+                    <Link to={'/users/' + u.id} className="hover:text-brand-500 hover:underline">{u.name}</Link>
+                  </td>
                   <td className="px-5 py-3">
                     <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${u.active ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'}`}>
                       {u.active ? 'Active' : 'Disabled'}
@@ -235,6 +348,17 @@ export default function TeamDetail() {
                   <td className="px-5 py-3 text-gray-500 dark:text-gray-400 text-xs">{u.daily_token_quota ? fmtTokens(u.daily_token_quota) : 'Unlimited'}</td>
                   <td className="px-5 py-3 text-gray-500 dark:text-gray-400 text-xs">{u.monthly_token_quota ? fmtTokens(u.monthly_token_quota) : 'Unlimited'}</td>
                   <td className="px-5 py-3 text-gray-400 dark:text-gray-500 text-xs">{new Date(u.created_at).toLocaleDateString()}</td>
+                  <td className="px-5 py-3 text-right">
+                    <button
+                      onClick={() => removeMutation.mutate(u.id)}
+                      disabled={removeMutation.isPending}
+                      className="p-1.5 text-gray-400 hover:text-red-500 rounded disabled:opacity-50"
+                      title={`Remove ${u.name} from the team`}
+                      aria-label={`Remove ${u.name} from the team`}
+                    >
+                      <UserMinus className="w-4 h-4" />
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -246,7 +370,7 @@ export default function TeamDetail() {
       {showDelete && (
         <ConfirmModal
           title="Delete Team"
-          message={`Are you sure you want to delete team "${team.name}"? This action cannot be undone.`}
+          message={`Are you sure you want to delete team "${team.name}"? Its members are kept and simply leave the team. This action cannot be undone.`}
           confirmLabel="Delete"
           danger
           onConfirm={() => { deleteMutation.mutate(); setShowDelete(false) }}

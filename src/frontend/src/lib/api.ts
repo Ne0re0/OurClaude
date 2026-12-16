@@ -62,6 +62,7 @@ export const usersApi = {
                   daily_token_quota?: number
                   monthly_token_quota?: number
                   allowed_models?: string
+                  blocked_models?: string
                   ip_whitelist?: string
                   monthly_budget_usd?: number
                   extra_headers?: string
@@ -75,6 +76,7 @@ export const usersApi = {
                   daily_token_quota: number
                   monthly_token_quota: number
                   allowed_models: string
+                  blocked_models: string
                   ip_whitelist: string
                   monthly_budget_usd: number
                   extra_headers: string
@@ -229,11 +231,13 @@ export const sessionsApi = {
 // Teams
 export const teamsApi = {
   list:   () => get<Team[]>('/admin/teams'),
-  create: (body: { name: string; monthly_budget_usd?: number; monthly_token_quota?: number }) =>
+  create: (body: { name: string; monthly_budget_usd?: number; monthly_token_quota?: number; allowed_models?: string; blocked_models?: string }) =>
             post<Team>('/admin/teams', body),
-  update: (id: number, body: Partial<{ name: string; monthly_budget_usd: number; monthly_token_quota: number }>) =>
+  update: (id: number, body: Partial<{ name: string; monthly_budget_usd: number; monthly_token_quota: number; allowed_models: string; blocked_models: string }>) =>
             put<Team>(`/admin/teams/${id}`, body),
   delete: (id: number) => del(`/admin/teams/${id}`),
+  addMembers:   (id: number, userIds: number[]) => post<Team>(`/admin/teams/${id}/members`, { user_ids: userIds }),
+  removeMember: (id: number, userId: number) => del<Team>(`/admin/teams/${id}/members/${userId}`),
 }
 
 // MCP Servers
@@ -334,6 +338,7 @@ export interface User {
   daily_token_quota: number
   monthly_token_quota: number
   allowed_models: string
+  blocked_models: string
   ip_whitelist: string
   monthly_budget_usd: number
   extra_headers: string
@@ -549,6 +554,9 @@ export interface Team {
   name: string
   monthly_budget_usd: number
   monthly_token_quota: number
+  allowed_models: string
+  blocked_models: string
+  member_count: number
   created_at: string
 }
 

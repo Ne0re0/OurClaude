@@ -33,7 +33,7 @@ func TestFilterModelListUsesAccountsInUsersPools(t *testing.T) {
 	}
 	h := &Handler{db: db}
 	input := `{"type":"list","data":[{"id":"claude-mythos-5-1"},{"id":"claude-mythos-5-2"},{"id":"claude-opus-5-5"}],"has_more":false}`
-	output, err := h.filterModelList(strings.NewReader(input), []uint{1}, "")
+	output, err := h.filterModelList(strings.NewReader(input), []uint{1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestFilterModelListAddsAssignedMythosMissingUpstream(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &Handler{db: db}
-	output, err := h.filterModelList(strings.NewReader(`{"type":"list","data":[{"id":"claude-opus-5-5"}],"has_more":false}`), []uint{1}, "")
+	output, err := h.filterModelList(strings.NewReader(`{"type":"list","data":[{"id":"claude-opus-5-5"}],"has_more":false}`), []uint{1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,16 +134,23 @@ func TestFilterModelListAppliesAllowlists(t *testing.T) {
 		pools       []uint
 		userAllowed string
 		want        string
+		userBlocked string
+		teamAllowed string
+		teamBlocked string
 	}{
-		{"pool allowlist", []uint{1}, "", "claude-opus-5-5"},
-		{"union of pools, mythos needs an assigned account in an allowing pool", []uint{1, 2}, "", "claude-opus-5-5,claude-sonnet-5-5"},
-		{"unrestricted pool", []uint{3}, "", "claude-opus-5-5,claude-sonnet-5-5,claude-haiku-5-5"},
-		{"user allowlist", []uint{3}, "claude-haiku-5-5, CLAUDE-OPUS-5-5", "claude-opus-5-5,claude-haiku-5-5"},
-		{"user and pool allowlists intersect", []uint{1, 2}, "claude-sonnet-5-5,claude-haiku-5-5", "claude-sonnet-5-5"},
-		{"nothing allowed", []uint{1}, "claude-haiku-5-5", ""},
+		{"pool allowlist", []uint{1}, "", "claude-opus-5-5", "", "", ""},
+		{"union of pools, mythos needs an assigned account in an allowing pool", []uint{1, 2}, "", "claude-opus-5-5,claude-sonnet-5-5", "", "", ""},
+		{"unrestricted pool", []uint{3}, "", "claude-opus-5-5,claude-sonnet-5-5,claude-haiku-5-5", "", "", ""},
+		{"user allowlist", []uint{3}, "claude-haiku-5-5, CLAUDE-OPUS-5-5", "claude-opus-5-5,claude-haiku-5-5", "", "", ""},
+		{"user and pool allowlists intersect", []uint{1, 2}, "claude-sonnet-5-5,claude-haiku-5-5", "claude-sonnet-5-5", "", "", ""},
+		{"nothing allowed", []uint{1}, "claude-haiku-5-5", "", "", "", ""},
+		{"user blocklist", []uint{3}, "", "claude-sonnet-5-5,claude-haiku-5-5", "claude-opus-*", "", ""},
+		{"team blocklist", []uint{3}, "", "claude-opus-5-5", "", "", "*sonnet*, claude-haiku-5-5"},
+		{"team allowlist and user blocklist combine", []uint{3}, "", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-5,claude-sonnet-5-5", ""},
+		{"blocklist wins over allowlist", []uint{3}, "claude-opus-5-5", "", "", "", "claude-opus-5-5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			output, err := h.filterModelList(strings.NewReader(input), tc.pools, tc.userAllowed)
+			output, err := h.filterModelList(strings.NewReader(input), tc.pools, newModelRule(tc.userAllowed, tc.userBlocked), newModelRule(tc.teamAllowed, tc.teamBlocked))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,7 +161,7 @@ func TestFilterModelListAppliesAllowlists(t *testing.T) {
 	}
 
 	// An empty result must not keep pointing at filtered-out models.
-	output, err := h.filterModelList(strings.NewReader(input), []uint{1}, "claude-haiku-5-5")
+	output, err := h.filterModelList(strings.NewReader(input), []uint{1}, newModelRule("claude-haiku-5-5", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +184,31 @@ func TestFilterModelListHidesAssignedMythosOutsideUserAllowlist(t *testing.T) {
 	}
 	h := &Handler{db: db}
 	// Upstream omits Mythos: the synthetic entry must respect the allowlist too.
-	output, err := h.filterModelList(strings.NewReader(`{"type":"list","data":[{"id":"claude-opus-5-5"}],"has_more":false}`), []uint{1}, "claude-opus-5-5")
+	output, err := h.filterModelList(strings.NewReader(`{"type":"list","data":[{"id":"claude-opus-5-5"}],"has_more":false}`), []uint{1}, newModelRule("claude-opus-5-5", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(modelListIDs(t, output), ","); got != "claude-opus-5-5" {
+		t.Fatalf("got %q: %s", got, output)
+	}
+}
+
+func TestFilterModelListTeamBlocksAssignedMythos(t *testing.T) {
+	db, err := database.New("sqlite", filepath.Join(t.TempDir(), "models.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := database.ClaudeAccount{Name: "assigned", AccessToken: "x", RefreshToken: "x", RefreshTokenHash: "assigned-hash", Status: "active", MythosModels: "claude-mythos-5-1,claude-mythos-5-2"}
+	if err := db.Create(&account).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&database.AccountPool{AccountID: account.ID, PoolID: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{db: db}
+	const input = `{"type":"list","data":[{"id":"claude-mythos-5-2"},{"id":"claude-fable-5-2"},{"id":"claude-opus-5-5"}],"has_more":false}`
+	// Upstream lists Mythos 5.2 and omits 5.1: neither may come back, listed or synthesized.
+	output, err := h.filterModelList(strings.NewReader(input), []uint{1}, modelRule{}, newModelRule("", "claude-mythos-*,claude-fable-*"))
 	if err != nil {
 		t.Fatal(err)
 	}

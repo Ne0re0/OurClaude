@@ -4,6 +4,7 @@ import { usersApi, poolsApi, teamsApi, User, Pool, Team, UserStats, Account } fr
 import { Link, useNavigate } from 'react-router-dom'
 import { Plus, RotateCcw, Trash2, Edit2, Copy, Check, Clock, Gauge, Terminal, Link2, X } from 'lucide-react'
 import { useToast } from './ToastProvider'
+import { ModelRulesFields, ModelChips } from './ModelRules'
 import { copyToClipboard } from '../lib/clipboard'
 
 function Badge({ active }: { active: boolean }) {
@@ -76,6 +77,7 @@ function CreateUserModal({ pools, teams, onClose }: { pools: Pool[]; teams: Team
   const [dailyQuota, setDailyQuota]     = useState('')
   const [monthlyQuota, setMonthlyQuota] = useState('')
   const [allowedModels, setAllowedModels] = useState('')
+  const [blockedModels, setBlockedModels] = useState('')
   const [ipWhitelist, setIpWhitelist] = useState('')
   const [monthlyBudget, setMonthlyBudget] = useState('')
   const [extraHeaders, setExtraHeaders] = useState('')
@@ -90,6 +92,7 @@ function CreateUserModal({ pools, teams, onClose }: { pools: Pool[]; teams: Team
       ...(dailyQuota   ? { daily_token_quota:   Number(dailyQuota) }   : {}),
       ...(monthlyQuota ? { monthly_token_quota: Number(monthlyQuota) } : {}),
       ...(allowedModels ? { allowed_models: allowedModels } : {}),
+      ...(blockedModels ? { blocked_models: blockedModels } : {}),
       ...(ipWhitelist   ? { ip_whitelist: ipWhitelist }     : {}),
       ...(monthlyBudget ? { monthly_budget_usd: Number(monthlyBudget) } : {}),
       ...(extraHeaders  ? { extra_headers: extraHeaders }   : {}),
@@ -151,14 +154,7 @@ function CreateUserModal({ pools, teams, onClose }: { pools: Pool[]; teams: Team
               />
             </div>
           </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Allowed models (empty = all)</label>
-            <input
-              className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm dark:bg-gray-700 dark:text-white dark:placeholder-gray-400"
-              value={allowedModels} onChange={e => setAllowedModels(e.target.value)} placeholder="e.g. claude-haiku-4-5,claude-sonnet-4-6"
-            />
-            <p className="text-xs text-gray-400 mt-1">Comma-separated model names. Leave empty to allow all.</p>
-          </div>
+          <ModelRulesFields allowed={allowedModels} blocked={blockedModels} onAllowed={setAllowedModels} onBlocked={setBlockedModels} />
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">IP whitelist (empty = all)</label>
             <input
@@ -225,6 +221,7 @@ function EditUserModal({ user, pools, teams, onClose }: { user: User; pools: Poo
   const [dailyQuota, setDailyQuota]     = useState(String(user.daily_token_quota ?? 0))
   const [monthlyQuota, setMonthlyQuota] = useState(String(user.monthly_token_quota ?? 0))
   const [allowedModels2, setAllowedModels2] = useState(user.allowed_models ?? '')
+  const [blockedModels2, setBlockedModels2] = useState(user.blocked_models ?? '')
   const [ipWhitelist2, setIpWhitelist2] = useState(user.ip_whitelist ?? '')
   const [monthlyBudget2, setMonthlyBudget2] = useState(String(user.monthly_budget_usd ?? 0))
   const [extraHeaders2, setExtraHeaders2] = useState(user.extra_headers ?? '')
@@ -237,6 +234,7 @@ function EditUserModal({ user, pools, teams, onClose }: { user: User; pools: Poo
       daily_token_quota:  Number(dailyQuota),
       monthly_token_quota: Number(monthlyQuota),
       allowed_models: allowedModels2,
+      blocked_models: blockedModels2,
       ip_whitelist: ipWhitelist2,
       monthly_budget_usd: Number(monthlyBudget2),
       extra_headers: extraHeaders2,
@@ -290,10 +288,7 @@ function EditUserModal({ user, pools, teams, onClose }: { user: User; pools: Poo
             />
             <label htmlFor="active" className="text-sm font-medium text-gray-700 dark:text-gray-300">Active</label>
           </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Allowed models (empty = all)</label>
-            <input className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm dark:bg-gray-700 dark:text-white dark:placeholder-gray-400" value={allowedModels2} onChange={e => setAllowedModels2(e.target.value)} placeholder="e.g. claude-haiku-4-5,claude-sonnet-4-6" />
-          </div>
+          <ModelRulesFields allowed={allowedModels2} blocked={blockedModels2} onAllowed={setAllowedModels2} onBlocked={setBlockedModels2} />
           <div>
             <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">IP whitelist (empty = all)</label>
             <input className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm dark:bg-gray-700 dark:text-white dark:placeholder-gray-400" value={ipWhitelist2} onChange={e => setIpWhitelist2(e.target.value)} placeholder="e.g. 192.168.1.0/24,10.0.0.1" />
@@ -436,7 +431,13 @@ function UserDetailPanel({ user, onClose }: { user: User; onClose: () => void })
           {user.allowed_models && (
             <div>
               <h3 className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase mb-2">Allowed models</h3>
-              <p className="text-sm font-mono text-gray-600 dark:text-gray-400">{user.allowed_models}</p>
+              <ModelChips list={user.allowed_models} tone="allow" />
+            </div>
+          )}
+          {user.blocked_models && (
+            <div>
+              <h3 className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase mb-2">Blocked models</h3>
+              <ModelChips list={user.blocked_models} tone="block" />
             </div>
           )}
 
@@ -500,7 +501,8 @@ export default function Users() {
 
   const deleteMutation = useMutation({
     mutationFn: usersApi.delete,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['users'] }); toast('Deleted!', true) },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ['users'] }); qc.invalidateQueries({ queryKey: ['teams'] }); toast('Deleted!', true) },
+    onError: (e: Error) => toast(e.message, false),
   })
   const rotateMutation = useMutation({
     mutationFn: usersApi.rotateToken,
@@ -557,7 +559,12 @@ export default function Users() {
                   </td>
                   <td className="px-6 py-4" onClick={e => e.stopPropagation()}><CopyToken token={user.api_token} /></td>
                   <td className="px-6 py-4"><PoolBadges user={user} /></td>
-                  <td className="px-6 py-4 text-sm text-gray-400 dark:text-gray-500">{user.allowed_models ? <span className="font-mono text-xs truncate max-w-[120px] block">{user.allowed_models}</span> : '—'}</td>
+                  <td className="px-6 py-4 text-sm text-gray-400 dark:text-gray-500">{user.allowed_models || user.blocked_models ? (
+                    <span className="font-mono text-xs block max-w-[160px]">
+                      {user.allowed_models && <span className="truncate block" title={user.allowed_models}>{user.allowed_models}</span>}
+                      {user.blocked_models && <span className="truncate block text-red-500 dark:text-red-400" title={'Blocked: ' + user.blocked_models}>no {user.blocked_models}</span>}
+                    </span>
+                  ) : '—'}</td>
                   <td className="px-6 py-4">
                     <div className="flex flex-col gap-0.5 text-xs text-gray-500 dark:text-gray-400">
                       {user.daily_token_quota > 0 ? (
@@ -602,7 +609,7 @@ export default function Users() {
                       </button>
                       <button
                         title="Delete"
-                        onClick={() => setConfirmAction({title: 'Delete User', message: `Delete user "${user.name}"?`, onConfirm: () => deleteMutation.mutate(user.id)})}
+                        onClick={() => setConfirmAction({title: 'Delete User', message: `Delete user "${user.name}"? Their usage history and conversation logs are deleted too. This cannot be undone.`, onConfirm: () => deleteMutation.mutate(user.id)})}
                         className="p-1.5 text-gray-400 hover:text-red-500 rounded"
                       >
                         <Trash2 className="w-4 h-4" />

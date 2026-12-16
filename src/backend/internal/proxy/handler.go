@@ -354,10 +354,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.Unmarshal(body, &modelRequest)
 
-	// Model allowlist check (after alias resolution)
-	if user.AllowedModels != "" {
-		if !modelAllowed(body, user.AllowedModels) {
+	// Model allow/block lists of the user and their team (after alias resolution).
+	// Every layer must permit the model; a blocklist always wins.
+	userRule := newModelRule(user.AllowedModels, user.BlockedModels)
+	teamRule, err := h.teamModelRule(user)
+	if err != nil {
+		log.Printf("proxy: failed to load team of user %d: %v", user.ID, err)
+		writeError(w, http.StatusInternalServerError, "failed to load team restrictions")
+		return
+	}
+	if modelRequest.Model != "" {
+		if !userRule.permits(modelRequest.Model) {
 			writeError(w, http.StatusForbidden, "model not allowed for your account")
+			return
+		}
+		if !teamRule.permits(modelRequest.Model) {
+			writeError(w, http.StatusForbidden, "model not allowed for your team")
 			return
 		}
 	}
@@ -367,7 +379,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.db.Where("id IN ?", usablePoolIDs).Find(&usablePools)
 	modelPoolIDs := make([]uint, 0, len(usablePools))
 	for _, p := range usablePools {
-		if p.AllowedModels == "" || modelAllowed(body, p.AllowedModels) {
+		if modelRequest.Model == "" || newModelRule(p.AllowedModels, "").permits(modelRequest.Model) {
 			modelPoolIDs = append(modelPoolIDs, p.ID)
 		}
 	}
@@ -478,7 +490,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if modelListRequest && resp.StatusCode == http.StatusOK {
-			filtered, err := h.filterModelList(resp.Body, poolIDs, user.AllowedModels)
+			filtered, err := h.filterModelList(resp.Body, poolIDs, userRule, teamRule)
 			resp.Body.Close()
 			if err != nil {
 				log.Printf("proxy: failed to filter model list: %v", err)
@@ -594,37 +606,38 @@ func upstreamOAuthAccountUnavailable(resp *http.Response) (bool, string) {
 	return false, ""
 }
 
-// modelSet parses a comma-separated allowlist; nil means "no restriction".
-func modelSet(allowedModels string) map[string]bool {
-	var set map[string]bool
-	for _, model := range strings.Split(allowedModels, ",") {
-		if model = strings.ToLower(strings.TrimSpace(model)); model != "" {
-			if set == nil {
-				set = make(map[string]bool)
-			}
-			set[model] = true
-		}
+// teamModelRule returns the model restrictions of the user's team, or an empty
+// rule when the user has no team.
+func (h *Handler) teamModelRule(user *database.User) (modelRule, error) {
+	if user.TeamID == nil {
+		return modelRule{}, nil
 	}
-	return set
+	var team database.Team
+	if err := h.db.Select("id", "allowed_models", "blocked_models").First(&team, *user.TeamID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return modelRule{}, nil
+		}
+		return modelRule{}, err
+	}
+	return newModelRule(team.AllowedModels, team.BlockedModels), nil
 }
 
 // filterModelList reduces the upstream catalog to the models this user can
-// actually call: allowed by the user's allowlist, allowed by at least one of
-// their pools, and — for account-assigned Mythos models — assigned to an account
-// in a pool that allows them.
-func (h *Handler) filterModelList(body io.Reader, poolIDs []uint, userAllowedModels string) ([]byte, error) {
+// actually call: permitted by every rule (user, team), allowed by at least one
+// of their pools, and — for account-assigned Mythos models — assigned to an
+// account in a pool that allows them.
+func (h *Handler) filterModelList(body io.Reader, poolIDs []uint, rules ...modelRule) ([]byte, error) {
 	var pools []database.Pool
 	if err := h.db.Select("id", "allowed_models").Where("id IN ?", poolIDs).Find(&pools).Error; err != nil {
 		return nil, err
 	}
-	poolAllowlists := make(map[uint]map[string]bool, len(poolIDs))
+	poolRules := make(map[uint]modelRule, len(poolIDs))
 	for _, id := range poolIDs {
-		poolAllowlists[id] = nil
+		poolRules[id] = modelRule{}
 	}
 	for _, p := range pools {
-		poolAllowlists[p.ID] = modelSet(p.AllowedModels)
+		poolRules[p.ID] = newModelRule(p.AllowedModels, "")
 	}
-	userAllowlist := modelSet(userAllowedModels)
 
 	var assignments []struct {
 		PoolID       uint
@@ -639,22 +652,23 @@ func (h *Handler) filterModelList(body io.Reader, poolIDs []uint, userAllowedMod
 	}
 	assigned := make(map[string]bool)
 	for _, a := range assignments {
-		poolAllowlist := poolAllowlists[a.PoolID]
-		for model := range modelSet(a.MythosModels) {
-			if poolAllowlist == nil || poolAllowlist[model] {
+		for _, model := range modelPatterns(a.MythosModels) {
+			if poolRules[a.PoolID].permits(model) {
 				assigned[model] = true
 			}
 		}
 	}
 	visible := func(id string) bool {
-		if userAllowlist != nil && !userAllowlist[id] {
-			return false
+		for _, rule := range rules {
+			if !rule.permits(id) {
+				return false
+			}
 		}
 		if id == "claude-mythos-5-1" || id == "claude-mythos-5-2" {
 			return assigned[id]
 		}
-		for _, poolAllowlist := range poolAllowlists {
-			if poolAllowlist == nil || poolAllowlist[id] {
+		for _, poolRule := range poolRules {
+			if poolRule.permits(id) {
 				return true
 			}
 		}
@@ -1184,22 +1198,6 @@ func ipAllowed(r *http.Request, whitelist string) bool {
 				return true
 			}
 		} else if net.ParseIP(cidr) != nil && net.ParseIP(cidr).Equal(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-func modelAllowed(body []byte, allowedModels string) bool {
-	var req struct {
-		Model string `json:"model"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil || req.Model == "" {
-		return true // non-messages endpoints
-	}
-	for _, allowed := range strings.Split(allowedModels, ",") {
-		allowed = strings.TrimSpace(allowed)
-		if strings.EqualFold(allowed, req.Model) {
 			return true
 		}
 	}

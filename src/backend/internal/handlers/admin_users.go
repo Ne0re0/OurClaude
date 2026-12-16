@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -46,6 +47,7 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		DailyTokenQuota   int        `json:"daily_token_quota"`
 		MonthlyTokenQuota int        `json:"monthly_token_quota"`
 		AllowedModels     string     `json:"allowed_models"`
+		BlockedModels     string     `json:"blocked_models"`
 		IPWhitelist       string     `json:"ip_whitelist"`
 		MonthlyBudgetUSD  float64    `json:"monthly_budget_usd"`
 		ExtraHeaders      string     `json:"extra_headers"`
@@ -69,7 +71,8 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		TokenExpiresAt:    req.TokenExpiresAt,
 		DailyTokenQuota:   req.DailyTokenQuota,
 		MonthlyTokenQuota: req.MonthlyTokenQuota,
-		AllowedModels:     req.AllowedModels,
+		AllowedModels:     normalizeModelList(req.AllowedModels),
+		BlockedModels:     normalizeModelList(req.BlockedModels),
 		IPWhitelist:       req.IPWhitelist,
 		MonthlyBudgetUSD:  req.MonthlyBudgetUSD,
 		ExtraHeaders:      req.ExtraHeaders,
@@ -114,17 +117,18 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name              string   `json:"name"`
-		PoolIDs           *[]uint  `json:"pool_ids"`
-		TeamID            *uint    `json:"team_id"`
-		Active            *bool    `json:"active"`
-		TokenExpiresAt    *string  `json:"token_expires_at"` // ISO string or null
-		DailyTokenQuota   *int     `json:"daily_token_quota"`
-		MonthlyTokenQuota *int     `json:"monthly_token_quota"`
-		AllowedModels     *string  `json:"allowed_models"`
-		IPWhitelist       *string  `json:"ip_whitelist"`
-		MonthlyBudgetUSD  *float64 `json:"monthly_budget_usd"`
-		ExtraHeaders      *string  `json:"extra_headers"`
+		Name              string          `json:"name"`
+		PoolIDs           *[]uint         `json:"pool_ids"`
+		TeamID            json.RawMessage `json:"team_id"` // absent = unchanged, null or 0 = leave the team
+		Active            *bool           `json:"active"`
+		TokenExpiresAt    *string         `json:"token_expires_at"` // ISO string or null
+		DailyTokenQuota   *int            `json:"daily_token_quota"`
+		MonthlyTokenQuota *int            `json:"monthly_token_quota"`
+		AllowedModels     *string         `json:"allowed_models"`
+		BlockedModels     *string         `json:"blocked_models"`
+		IPWhitelist       *string         `json:"ip_whitelist"`
+		MonthlyBudgetUSD  *float64        `json:"monthly_budget_usd"`
+		ExtraHeaders      *string         `json:"extra_headers"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, errResp("invalid request body"))
@@ -161,7 +165,10 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		updates["monthly_token_quota"] = *req.MonthlyTokenQuota
 	}
 	if req.AllowedModels != nil {
-		updates["allowed_models"] = *req.AllowedModels
+		updates["allowed_models"] = normalizeModelList(*req.AllowedModels)
+	}
+	if req.BlockedModels != nil {
+		updates["blocked_models"] = normalizeModelList(*req.BlockedModels)
 	}
 	if req.IPWhitelist != nil {
 		updates["ip_whitelist"] = *req.IPWhitelist
@@ -172,11 +179,22 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.ExtraHeaders != nil {
 		updates["extra_headers"] = *req.ExtraHeaders
 	}
-	if req.TeamID != nil {
-		if *req.TeamID == 0 {
+	if len(req.TeamID) > 0 {
+		var teamID *uint
+		if err := json.Unmarshal(req.TeamID, &teamID); err != nil {
+			writeJSON(w, http.StatusBadRequest, errResp("invalid team_id"))
+			return
+		}
+		if teamID == nil || *teamID == 0 {
 			updates["team_id"] = nil
 		} else {
-			updates["team_id"] = *req.TeamID
+			var count int64
+			h.db.Model(&database.Team{}).Where("id = ?", *teamID).Count(&count)
+			if count == 0 {
+				writeJSON(w, http.StatusBadRequest, errResp("team not found"))
+				return
+			}
+			updates["team_id"] = *teamID
 		}
 	}
 
@@ -210,8 +228,8 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.db.Where("user_id = ?", id).Delete(&database.UserPool{})
-	if err := h.db.Delete(&database.User{}, id).Error; err != nil {
+	if err := deleteUser(h.db, id); err != nil {
+		log.Printf("admin: failed to delete user %d: %v", id, err)
 		writeJSON(w, http.StatusInternalServerError, errResp("failed to delete user"))
 		return
 	}
@@ -301,6 +319,47 @@ func (h *UsersHandler) SetupLinkFetch(w http.ResponseWriter, r *http.Request) {
 		"pools":          user.Pools,
 		"download_links": downloadLinks,
 	})
+}
+
+// deleteUser removes a user together with everything that references it. Rows
+// in these tables carry a foreign key to users, so on MySQL/Postgres the user
+// row cannot go while they exist; accounts and download links the user merely
+// owned are kept and detached.
+func deleteUser(db *gorm.DB, id uint) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		for _, owned := range []any{
+			&database.UserPool{},
+			&database.SetupToken{},
+			&database.UserBinaryDownload{},
+			&database.ConversationLog{},
+			&database.UsageLog{},
+		} {
+			if err := tx.Where("user_id = ?", id).Delete(owned).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&database.DownloadLink{}).Where("user_id = ?", id).Update("user_id", nil).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&database.ClaudeAccount{}).Where("owner_user_id = ?", id).Update("owner_user_id", nil).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&database.User{}, id).Error
+	})
+}
+
+// normalizeModelList tidies a comma-separated model list: trimmed, lower-cased,
+// without blanks or duplicates.
+func normalizeModelList(list string) string {
+	seen := make(map[string]bool)
+	var models []string
+	for _, m := range strings.Split(list, ",") {
+		if m = strings.ToLower(strings.TrimSpace(m)); m != "" && !seen[m] {
+			seen[m] = true
+			models = append(models, m)
+		}
+	}
+	return strings.Join(models, ",")
 }
 
 // syncUserPools replaces all user_pools entries for userID with the given poolIDs.

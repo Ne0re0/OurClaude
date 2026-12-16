@@ -5,6 +5,7 @@ import { usersApi, User, UserStats, Account } from '../lib/api'
 import { ArrowLeft, Copy, Check, Trash2, Power, RotateCcw, Clock, Gauge } from 'lucide-react'
 import { useToast } from './ToastProvider'
 import { copyToClipboard } from '../lib/clipboard'
+import { ModelChips } from './ModelRules'
 
 function fmt(n: number) {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
@@ -224,7 +225,15 @@ export default function UserDetail() {
         {user.allowed_models && (
           <div>
             <h3 className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase mb-2">Allowed Models</h3>
-            <p className="text-sm font-mono text-gray-600 dark:text-gray-400">{user.allowed_models}</p>
+            <ModelChips list={user.allowed_models} tone="allow" />
+          </div>
+        )}
+
+        {/* Blocked models */}
+        {user.blocked_models && (
+          <div>
+            <h3 className="text-xs font-medium text-gray-500 dark:text-gray-400 uppercase mb-2">Blocked Models</h3>
+            <ModelChips list={user.blocked_models} tone="block" />
           </div>
         )}
 
@@ -311,7 +320,7 @@ export default function UserDetail() {
           <button
             onClick={() => setConfirmAction({
               title: 'Delete user',
-              message: `Permanently delete "${user.name}"? This cannot be undone.`,
+              message: `Permanently delete "${user.name}"? Their usage history and conversation logs are deleted too. This cannot be undone.`,
               confirmLabel: 'Delete',
               danger: true,
               action: () => deleteMutation.mutate(),

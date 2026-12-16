@@ -4,11 +4,14 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { teamsApi, Team } from '../lib/api'
 import { Plus, Trash2, Pencil } from 'lucide-react'
 import { useToast } from './ToastProvider'
+import { ModelRulesFields, parseModels } from './ModelRules'
 
 function TeamModal({ team, onClose }: { team?: Team; onClose: () => void }) {
   const [name, setName] = useState(team?.name ?? '')
   const [budget, setBudget] = useState(team ? String(team.monthly_budget_usd) : '')
   const [quota, setQuota] = useState(team ? String(team.monthly_token_quota) : '')
+  const [allowed, setAllowed] = useState(team?.allowed_models ?? '')
+  const [blocked, setBlocked] = useState(team?.blocked_models ?? '')
   const [error, setError] = useState('')
   const qc = useQueryClient()
 
@@ -18,6 +21,8 @@ function TeamModal({ team, onClose }: { team?: Team; onClose: () => void }) {
         name,
         ...(budget ? { monthly_budget_usd: Number(budget) } : {}),
         ...(quota ? { monthly_token_quota: Number(quota) } : {}),
+        allowed_models: allowed,
+        blocked_models: blocked,
       }
       return team ? teamsApi.update(team.id, body) : teamsApi.create(body)
     },
@@ -53,6 +58,7 @@ function TeamModal({ team, onClose }: { team?: Team; onClose: () => void }) {
               />
             </div>
           </div>
+          <ModelRulesFields allowed={allowed} blocked={blocked} onAllowed={setAllowed} onBlocked={setBlocked} />
           {error && <p className="text-sm text-red-600">{error}</p>}
         </div>
         <div className="flex gap-3 mt-6">
@@ -84,7 +90,7 @@ export default function Teams() {
   const deleteMutation = useMutation({
     mutationFn: (t: Team) => teamsApi.delete(t.id),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['teams'] }); toast('Deleted!', true) },
-    onError: (e: Error) => alert(e.message),
+    onError: (e: Error) => toast(e.message, false),
   })
 
   return (
@@ -92,7 +98,7 @@ export default function Teams() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Teams</h1>
-          <p className="text-gray-500 dark:text-gray-400 mt-1">Manage teams with budgets and token quotas.</p>
+          <p className="text-gray-500 dark:text-gray-400 mt-1">Group users and control which models each team may use.</p>
         </div>
         <button
           onClick={() => setShowCreate(true)}
@@ -113,6 +119,8 @@ export default function Teams() {
             <thead>
               <tr className="border-b border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-700">
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Name</th>
+                <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Members</th>
+                <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Model rules</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Monthly Budget</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Monthly Token Quota</th>
                 <th className="text-left px-6 py-3 text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">Created</th>
@@ -124,6 +132,15 @@ export default function Teams() {
                 <tr key={t.id} className="hover:bg-gray-50 dark:hover:bg-gray-700">
                   <td className="px-6 py-3 font-medium text-gray-900 dark:text-white">
                     <Link to={'/teams/' + t.id} className="hover:text-brand-500 hover:underline">{t.name}</Link>
+                  </td>
+                  <td className="px-6 py-3 text-gray-500 dark:text-gray-400">{t.member_count ?? 0}</td>
+                  <td className="px-6 py-3 text-xs text-gray-500 dark:text-gray-400">
+                    {parseModels(t.allowed_models).length === 0 && parseModels(t.blocked_models).length === 0 ? 'No restriction' : (
+                      <span className="font-mono">
+                        {parseModels(t.allowed_models).length > 0 && <span className="text-green-700 dark:text-green-400">only {parseModels(t.allowed_models).join(', ')} </span>}
+                        {parseModels(t.blocked_models).length > 0 && <span className="text-red-600 dark:text-red-400">no {parseModels(t.blocked_models).join(', ')}</span>}
+                      </span>
+                    )}
                   </td>
                   <td className="px-6 py-3 text-gray-500 dark:text-gray-400">
                     {t.monthly_budget_usd > 0 ? `$${t.monthly_budget_usd.toFixed(2)}` : 'Unlimited'}
@@ -142,7 +159,7 @@ export default function Teams() {
                         <Pencil className="w-4 h-4" />
                       </button>
                       <button
-                        onClick={() => setConfirmAction({title: 'Delete Team', message: `Delete team "${t.name}"?`, onConfirm: () => deleteMutation.mutate(t)})}
+                        onClick={() => setConfirmAction({title: 'Delete Team', message: `Delete team "${t.name}"? Its members are kept and simply leave the team.`, onConfirm: () => deleteMutation.mutate(t)})}
                         className="p-1.5 text-gray-400 hover:text-red-500 rounded"
                         title="Delete team"
                       >

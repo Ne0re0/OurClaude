@@ -52,10 +52,12 @@ var routeDescriptions = map[string]string{
 	"GET /api/admin/pools/{id}/stats":              "Get pool usage statistics",
 	"GET /api/admin/pools/{id}/users":              "List users assigned to pool",
 	// Teams
-	"GET /api/admin/teams":         "List all teams",
-	"POST /api/admin/teams":        "Create a new team",
-	"PUT /api/admin/teams/{id}":    "Update team settings",
-	"DELETE /api/admin/teams/{id}": "Delete a team",
+	"GET /api/admin/teams":                          "List all teams",
+	"POST /api/admin/teams":                         "Create a new team",
+	"PUT /api/admin/teams/{id}":                     "Update team settings",
+	"DELETE /api/admin/teams/{id}":                  "Delete a team",
+	"POST /api/admin/teams/{id}/members":            "Add users to a team",
+	"DELETE /api/admin/teams/{id}/members/{userId}": "Remove a user from a team",
 	// Accounts
 	"GET /api/admin/accounts":                      "List all Claude accounts",
 	"POST /api/admin/accounts":                     "Add OAuth account or API key",

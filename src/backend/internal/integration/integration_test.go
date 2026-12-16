@@ -605,3 +605,233 @@ func TestPoolAddAccounts(t *testing.T) {
 }
 
 func itoa(n uint) string { return strconv.FormatUint(uint64(n), 10) }
+
+func doJSON(t *testing.T, ts *httptest.Server, method, path string, body interface{}, cookies []*http.Cookie) *http.Response {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		reader = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, ts.URL+path, reader)
+	req.Header.Set("Content-Type", "application/json")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s failed: %v", method, path, err)
+	}
+	return resp
+}
+
+type teamJSON struct {
+	ID            uint   `json:"id"`
+	AllowedModels string `json:"allowed_models"`
+	BlockedModels string `json:"blocked_models"`
+	MemberCount   int    `json:"member_count"`
+}
+
+type userJSON struct {
+	ID            uint   `json:"id"`
+	APIToken      string `json:"api_token"`
+	TeamID        *uint  `json:"team_id"`
+	BlockedModels string `json:"blocked_models"`
+}
+
+func decode[T any](t *testing.T, resp *http.Response, want int) T {
+	t.Helper()
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != want {
+		t.Fatalf("%s %s: expected %d, got %d: %s", resp.Request.Method, resp.Request.URL.Path, want, resp.StatusCode, body)
+	}
+	var v T
+	if err := json.Unmarshal(body, &v); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return v
+}
+
+func TestTeamMembership(t *testing.T) {
+	ts, _ := setupServer(t)
+	cookies := login(t, ts)
+
+	team := decode[teamJSON](t, postJSON(t, ts, "/api/admin/teams", map[string]string{"name": "Interns"}, cookies), http.StatusCreated)
+	other := decode[teamJSON](t, postJSON(t, ts, "/api/admin/teams", map[string]string{"name": "Staff"}, cookies), http.StatusCreated)
+	var users []userJSON
+	for _, name := range []string{"a", "b", "c"} {
+		users = append(users, decode[userJSON](t, postJSON(t, ts, "/api/admin/users", map[string]string{"name": name}, cookies), http.StatusCreated))
+	}
+	teamPath := "/api/admin/teams/" + itoa(team.ID)
+
+	// Bulk add, including a user who is already in another team (they move).
+	decode[teamJSON](t, postJSON(t, ts, "/api/admin/teams/"+itoa(other.ID)+"/members", map[string][]uint{"user_ids": {users[1].ID}}, cookies), http.StatusOK)
+	got := decode[teamJSON](t, postJSON(t, ts, teamPath+"/members", map[string][]uint{"user_ids": {users[0].ID, users[1].ID}}, cookies), http.StatusOK)
+	if got.MemberCount != 2 {
+		t.Fatalf("member_count after add: got %d, want 2", got.MemberCount)
+	}
+	teams := decode[[]teamJSON](t, getJSON(t, ts, "/api/admin/teams", cookies), http.StatusOK)
+	for _, tm := range teams {
+		if want := map[uint]int{team.ID: 2, other.ID: 0}[tm.ID]; tm.MemberCount != want {
+			t.Errorf("team %d member_count: got %d, want %d", tm.ID, tm.MemberCount, want)
+		}
+	}
+
+	// Bad input changes nothing.
+	if resp := postJSON(t, ts, teamPath+"/members", map[string][]uint{"user_ids": {users[2].ID, 9999}}, cookies); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown user: expected 400, got %d", resp.StatusCode)
+	}
+	if resp := postJSON(t, ts, teamPath+"/members", map[string][]uint{"user_ids": {}}, cookies); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("empty user_ids: expected 400, got %d", resp.StatusCode)
+	}
+	if resp := postJSON(t, ts, "/api/admin/teams/9999/members", map[string][]uint{"user_ids": {users[2].ID}}, cookies); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("unknown team: expected 404, got %d", resp.StatusCode)
+	}
+	if u := decode[userJSON](t, getJSON(t, ts, "/api/admin/users/"+itoa(users[2].ID), cookies), http.StatusOK); u.TeamID != nil {
+		t.Errorf("user c must not have joined a team, got %v", *u.TeamID)
+	}
+
+	// Remove one member.
+	got = decode[teamJSON](t, doJSON(t, ts, http.MethodDelete, teamPath+"/members/"+itoa(users[0].ID), nil, cookies), http.StatusOK)
+	if got.MemberCount != 1 {
+		t.Fatalf("member_count after remove: got %d, want 1", got.MemberCount)
+	}
+	if resp := doJSON(t, ts, http.MethodDelete, teamPath+"/members/"+itoa(users[0].ID), nil, cookies); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("removing a non-member: expected 404, got %d", resp.StatusCode)
+	}
+	// A member of this team cannot be removed through another team's URL.
+	if resp := doJSON(t, ts, http.MethodDelete, "/api/admin/teams/"+itoa(other.ID)+"/members/"+itoa(users[1].ID), nil, cookies); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("removing via the wrong team: expected 404, got %d", resp.StatusCode)
+	}
+
+	// The user edit form sends team_id: null to leave a team, a number to join one.
+	userPath := "/api/admin/users/" + itoa(users[1].ID)
+	if u := decode[userJSON](t, doJSON(t, ts, http.MethodPut, userPath, map[string]interface{}{"name": "b2"}, cookies), http.StatusOK); u.TeamID == nil {
+		t.Fatal("an update without team_id must not change the team")
+	}
+	if u := decode[userJSON](t, doJSON(t, ts, http.MethodPut, userPath, map[string]interface{}{"team_id": nil}, cookies), http.StatusOK); u.TeamID != nil {
+		t.Fatalf("team_id: null must clear the team, got %v", *u.TeamID)
+	}
+	if u := decode[userJSON](t, doJSON(t, ts, http.MethodPut, userPath, map[string]interface{}{"team_id": other.ID}, cookies), http.StatusOK); u.TeamID == nil || *u.TeamID != other.ID {
+		t.Fatalf("team_id: %d must set the team, got %v", other.ID, u.TeamID)
+	}
+	if resp := doJSON(t, ts, http.MethodPut, userPath, map[string]interface{}{"team_id": 9999}, cookies); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("unknown team_id: expected 400, got %d", resp.StatusCode)
+	}
+
+	// Deleting a team frees its members instead of failing or deleting them.
+	if resp := doJSON(t, ts, http.MethodDelete, "/api/admin/teams/"+itoa(other.ID), nil, cookies); resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete team: expected 200, got %d", resp.StatusCode)
+	}
+	if u := decode[userJSON](t, getJSON(t, ts, userPath, cookies), http.StatusOK); u.TeamID != nil {
+		t.Errorf("member of a deleted team should have no team, got %v", *u.TeamID)
+	}
+}
+
+// proxyStatus sends a request through /proxy as the given user and returns the
+// status and error message. No Claude account exists in these tests, so a
+// request that passes the model rules ends in 503, never in a 403.
+func proxyStatus(t *testing.T, ts *httptest.Server, token, method, path, model string) (int, string) {
+	t.Helper()
+	var reader io.Reader
+	if method == http.MethodPost {
+		b, _ := json.Marshal(map[string]interface{}{"model": model, "max_tokens": 1, "messages": []map[string]string{{"role": "user", "content": "hi"}}})
+		reader = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, ts.URL+"/proxy"+path, reader)
+	req.Header.Set("x-api-key", token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+func TestModelBlocklistsOnProxy(t *testing.T) {
+	ts, _ := setupServer(t)
+	cookies := login(t, ts)
+
+	pool := decode[struct {
+		ID uint `json:"id"`
+	}](t, postJSON(t, ts, "/api/admin/pools", map[string]string{"name": "Pool"}, cookies), http.StatusCreated)
+	team := decode[teamJSON](t, postJSON(t, ts, "/api/admin/teams", map[string]string{
+		"name": "Guests", "blocked_models": " Claude-Mythos-* , claude-fable-*",
+	}, cookies), http.StatusCreated)
+	if team.BlockedModels != "claude-mythos-*,claude-fable-*" {
+		t.Fatalf("blocked_models not normalized: %q", team.BlockedModels)
+	}
+	member := decode[userJSON](t, postJSON(t, ts, "/api/admin/users", map[string]interface{}{
+		"name": "member", "pool_ids": []uint{pool.ID}, "team_id": team.ID,
+	}, cookies), http.StatusCreated)
+	solo := decode[userJSON](t, postJSON(t, ts, "/api/admin/users", map[string]interface{}{
+		"name": "solo", "pool_ids": []uint{pool.ID}, "blocked_models": "claude-opus-5-5",
+	}, cookies), http.StatusCreated)
+	if solo.BlockedModels != "claude-opus-5-5" {
+		t.Fatalf("user blocked_models not stored: %q", solo.BlockedModels)
+	}
+
+	expect := func(name, token, model string, blocked bool, reason string) {
+		t.Helper()
+		for _, path := range []string{"/v1/messages", "/v1/messages/count_tokens"} {
+			code, body := proxyStatus(t, ts, token, http.MethodPost, path, model)
+			if blocked && (code != http.StatusForbidden || !strings.Contains(body, reason)) {
+				t.Errorf("%s: %s %s should be refused with %q, got %d: %s", name, path, model, reason, code, body)
+			}
+			if !blocked && code == http.StatusForbidden {
+				t.Errorf("%s: %s %s should pass the model rules, got 403: %s", name, path, model, body)
+			}
+		}
+	}
+
+	expect("team blocklist", member.APIToken, "claude-mythos-5-2", true, "not allowed for your team")
+	expect("team blocklist wildcard", member.APIToken, "claude-fable-5-1", true, "not allowed for your team")
+	expect("team blocklist display suffix", member.APIToken, "claude-mythos-5-2[1m]", true, "not allowed for your team")
+	expect("team blocklist case", member.APIToken, "Claude-Mythos-5-2", true, "not allowed for your team")
+	expect("team member other model", member.APIToken, "claude-opus-5-5", false, "")
+	expect("user blocklist", solo.APIToken, "claude-opus-5-5", true, "not allowed for your account")
+	expect("user without team", solo.APIToken, "claude-mythos-5-2", false, "")
+
+	// Lifting the team rule restores access immediately; so does leaving the team.
+	teamPath := "/api/admin/teams/" + itoa(team.ID)
+	decode[teamJSON](t, doJSON(t, ts, http.MethodPut, teamPath, map[string]string{"blocked_models": ""}, cookies), http.StatusOK)
+	expect("blocklist cleared", member.APIToken, "claude-mythos-5-2", false, "")
+
+	decode[teamJSON](t, doJSON(t, ts, http.MethodPut, teamPath, map[string]string{"allowed_models": "claude-haiku-*"}, cookies), http.StatusOK)
+	expect("team allowlist", member.APIToken, "claude-opus-5-5", true, "not allowed for your team")
+	expect("team allowlist match", member.APIToken, "claude-haiku-5-5", false, "")
+	decode[teamJSON](t, doJSON(t, ts, http.MethodDelete, teamPath+"/members/"+itoa(member.ID), nil, cookies), http.StatusOK)
+	expect("left the team", member.APIToken, "claude-opus-5-5", false, "")
+
+	// Renaming a team must not wipe its model rules.
+	renamed := decode[teamJSON](t, doJSON(t, ts, http.MethodPut, teamPath, map[string]string{"name": "Guests 2"}, cookies), http.StatusOK)
+	if renamed.AllowedModels != "claude-haiku-*" {
+		t.Errorf("rename dropped allowed_models: %q", renamed.AllowedModels)
+	}
+}
+
+func TestDeleteUserThroughAPI(t *testing.T) {
+	ts, _ := setupServer(t)
+	cookies := login(t, ts)
+
+	pool := decode[struct {
+		ID uint `json:"id"`
+	}](t, postJSON(t, ts, "/api/admin/pools", map[string]string{"name": "Pool"}, cookies), http.StatusCreated)
+	user := decode[userJSON](t, postJSON(t, ts, "/api/admin/users", map[string]interface{}{"name": "gone", "pool_ids": []uint{pool.ID}}, cookies), http.StatusCreated)
+	userPath := "/api/admin/users/" + itoa(user.ID)
+	if resp := postJSON(t, ts, userPath+"/setup-link", nil, cookies); resp.StatusCode >= 300 {
+		t.Fatalf("setup link: %d", resp.StatusCode)
+	}
+
+	if resp := doJSON(t, ts, http.MethodDelete, userPath, nil, cookies); resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete user: expected 200, got %d", resp.StatusCode)
+	}
+	if resp := getJSON(t, ts, userPath, cookies); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("deleted user still readable: %d", resp.StatusCode)
+	}
+	if code, _ := proxyStatus(t, ts, user.APIToken, http.MethodGet, "/v1/models", ""); code != http.StatusUnauthorized {
+		t.Errorf("deleted user's token still accepted by the proxy: %d", code)
+	}
+}
