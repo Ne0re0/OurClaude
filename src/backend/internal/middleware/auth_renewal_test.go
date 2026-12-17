@@ -73,3 +73,42 @@ func TestAuthenticateRenewsOneWeekSessionAndHonorsRevocation(t *testing.T) {
 		t.Fatalf("revoked token = %d", got)
 	}
 }
+
+// While the database is unreachable (MySQL restarting) the session may well be
+// valid: answer 503 so the web UI retries instead of showing the login page.
+func TestAuthenticateDatabaseOutageIsNotUnauthorized(t *testing.T) {
+	db, err := database.New("sqlite", filepath.Join(t.TempDir(), "outage.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := database.Admin{Username: "admin", PasswordHash: "hash", Role: "super_admin"}
+	if err := db.Create(&admin).Error; err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{JWTSecret: "test-secret", JWTExpiry: 7 * 24 * time.Hour}
+	token, err := auth.GenerateToken(admin.ID, admin.Username, cfg.JWTSecret, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&database.AdminSession{AdminID: admin.ID, TokenHash: auth.HashToken(token), LastUsedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	handler := Authenticate(cfg, db)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	r := httptest.NewRequest(http.MethodGet, "/api/auth/me", nil)
+	r.AddCookie(&http.Cookie{Name: auth.CookieName, Value: token})
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("database outage = %d, want %d", w.Code, http.StatusServiceUnavailable)
+	}
+	if len(w.Result().Cookies()) != 0 {
+		t.Fatal("a cookie was set although the session could not be checked")
+	}
+}

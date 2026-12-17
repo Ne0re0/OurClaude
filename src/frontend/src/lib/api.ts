@@ -1,5 +1,15 @@
 const BASE = '/api'
 
+/** An HTTP error from the API, with its status (401 = no valid session). */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
+export const isUnauthorized = (err: unknown) => err instanceof ApiError && err.status === 401
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   if (body) {
@@ -19,7 +29,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       const data = await res.json()
       msg = data.error || msg
     } catch {}
-    throw new Error(msg)
+    throw new ApiError(msg, res.status)
   }
 
   if (res.status === 204 || res.headers.get('Content-Length') === '0') {

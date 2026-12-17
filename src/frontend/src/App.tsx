@@ -1,7 +1,7 @@
 import React, { Component, ReactNode } from 'react'
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { authApi } from './lib/api'
+import { authApi, isUnauthorized } from './lib/api'
 import Login from './components/Login'
 import Layout from './components/Layout'
 import Dashboard from './components/Dashboard'
@@ -68,10 +68,13 @@ function App() {
 }
 
 function PrivateRoutes() {
-  const { data, isLoading, isError } = useQuery({
+  const { data, error, isLoading, refetch } = useQuery({
     queryKey: ['me'],
     queryFn: authApi.me,
-    retry: false,
+    // Only a 401 means the session is gone. A 502/503 while the server or its
+    // database restarts, or a network blip, is retried instead.
+    retry: (failureCount, err) => !isUnauthorized(err) && failureCount < 6,
+    retryDelay: attempt => Math.min(1000 * 2 ** attempt, 15_000),
     refetchInterval: 15 * 60 * 1000,
     refetchIntervalInBackground: true,
   })
@@ -84,8 +87,17 @@ function PrivateRoutes() {
     )
   }
 
-  if (isError || !data) {
+  if (isUnauthorized(error)) {
     return <Navigate to="/login" replace />
+  }
+
+  if (!data) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-screen gap-3 text-sm text-gray-400">
+        <p>Server unreachable{error instanceof Error ? ` (${error.message})` : ''}.</p>
+        <button className="btn-primary" onClick={() => refetch()}>Retry</button>
+      </div>
+    )
   }
 
   return (

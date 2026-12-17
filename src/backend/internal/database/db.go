@@ -30,15 +30,11 @@ func New(dbType, path, dsn string) (*gorm.DB, error) {
 		if dsn == "" {
 			return nil, fmt.Errorf("MYSQL_DSN is required when DB_TYPE=mysql")
 		}
-		mysqlConfig, err := mysqldriver.ParseDSN(dsn)
+		mysqlDSN, err := mysqlDSN(dsn)
 		if err != nil {
-			return nil, fmt.Errorf("parse MYSQL_DSN: %w", err)
+			return nil, err
 		}
-		mysqlConfig.ParseTime = true
-		if mysqlConfig.Loc == nil {
-			mysqlConfig.Loc = time.UTC
-		}
-		dialector = mysql.Open(mysqlConfig.FormatDSN())
+		dialector = mysql.Open(mysqlDSN)
 	case "sqlite", "":
 		dialector = sqlite.Open(path)
 	default:
@@ -92,6 +88,23 @@ func New(dbType, path, dsn string) (*gorm.DB, error) {
 	}
 
 	return db, nil
+}
+
+// mysqlDSN forces the driver options the code relies on. clientFoundRows makes
+// RowsAffected count matched rows, as SQLite and PostgreSQL do: without it an
+// UPDATE that writes identical values reports 0 rows, which callers read as
+// "row not found" (two simultaneous admin session renewals logged the admin out).
+func mysqlDSN(dsn string) (string, error) {
+	mysqlConfig, err := mysqldriver.ParseDSN(dsn)
+	if err != nil {
+		return "", fmt.Errorf("parse MYSQL_DSN: %w", err)
+	}
+	mysqlConfig.ParseTime = true
+	mysqlConfig.ClientFoundRows = true
+	if mysqlConfig.Loc == nil {
+		mysqlConfig.Loc = time.UTC
+	}
+	return mysqlConfig.FormatDSN(), nil
 }
 
 // migrateLegacyUserTeams moves memberships from the old single users.team_id

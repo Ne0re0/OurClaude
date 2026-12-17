@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -42,12 +43,12 @@ func Authenticate(cfg *config.Config, db *gorm.DB) func(http.Handler) http.Handl
 			var session database.AdminSession
 			if err := db.Where("token_hash = ? AND admin_id = ? AND expires_at > ?", key, claims.AdminID, now).
 				First(&session).Error; err != nil {
-				http.Error(w, `{"error":"invalid session"}`, http.StatusUnauthorized)
+				sessionCheckFailed(w, err)
 				return
 			}
 			var admin database.Admin
 			if err := db.Select("id", "role").First(&admin, claims.AdminID).Error; err != nil {
-				http.Error(w, `{"error":"invalid session"}`, http.StatusUnauthorized)
+				sessionCheckFailed(w, err)
 				return
 			}
 			// Renew the same revocable session on each authenticated web request.
@@ -58,7 +59,11 @@ func Authenticate(cfg *config.Config, db *gorm.DB) func(http.Handler) http.Handl
 			}
 			result := db.Model(&database.AdminSession{}).Where("id = ? AND expires_at > ?", session.ID, now).
 				Updates(map[string]interface{}{"last_used_at": now, "expires_at": now.Add(cfg.JWTExpiry)})
-			if result.Error != nil || result.RowsAffected == 0 {
+			if result.Error != nil {
+				sessionCheckFailed(w, result.Error)
+				return
+			}
+			if result.RowsAffected == 0 {
 				http.Error(w, `{"error":"invalid session"}`, http.StatusUnauthorized)
 				return
 			}
@@ -73,6 +78,17 @@ func Authenticate(cfg *config.Config, db *gorm.DB) func(http.Handler) http.Handl
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// sessionCheckFailed answers 401 only when the session or its admin is gone.
+// A database error (MySQL restarting) says nothing about the session, and a
+// 401 would send the web UI back to the login page: answer 503 instead.
+func sessionCheckFailed(w http.ResponseWriter, err error) {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		http.Error(w, `{"error":"invalid session"}`, http.StatusUnauthorized)
+		return
+	}
+	http.Error(w, `{"error":"session store unavailable"}`, http.StatusServiceUnavailable)
 }
 
 // IsViewer reports whether the authenticated admin has the read-only "viewer" role.
