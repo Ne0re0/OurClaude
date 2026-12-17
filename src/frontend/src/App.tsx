@@ -56,7 +56,7 @@ function App() {
     <ToastProvider>
       <BrowserRouter>
         <Routes>
-          <Route path="/login" element={<Login />} />
+          <Route path="/login" element={<LoginRoute />} />
           <Route path="/invite" element={<InviteUse />} />
           <Route path="/invite/:token" element={<InviteUse />} />
           <Route path="/setup/:token" element={<SetupLink />} />
@@ -65,6 +65,34 @@ function App() {
       </BrowserRouter>
     </ToastProvider>
   )
+}
+
+function FullPageSpinner() {
+  return (
+    <div className="flex items-center justify-center min-h-screen">
+      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-500" />
+    </div>
+  )
+}
+
+// An admin who is already signed in has nothing to do on the login page.
+function LoginRoute() {
+  const { status, isFetching } = useQuery({
+    queryKey: ['me'],
+    queryFn: authApi.me,
+    retry: false,
+    // Re-check the session even when an admin is cached: it may have just been
+    // revoked, and trusting the cache would bounce between /login and /quotas.
+    refetchOnMount: 'always',
+  })
+
+  if (status === 'success' && !isFetching) {
+    return <Navigate to="/quotas" replace />
+  }
+  if (status !== 'error' && isFetching) {
+    return <FullPageSpinner />
+  }
+  return <Login />
 }
 
 function PrivateRoutes() {
@@ -80,11 +108,7 @@ function PrivateRoutes() {
   })
 
   if (isLoading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-500" />
-      </div>
-    )
+    return <FullPageSpinner />
   }
 
   if (isUnauthorized(error)) {
